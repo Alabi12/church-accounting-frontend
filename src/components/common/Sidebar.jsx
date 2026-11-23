@@ -331,7 +331,7 @@ export default function Sidebar() {
       { name: 'Create Budget', to: '/treasurer/budgets/create', icon: PlusIcon, description: 'Create new revenue or expense budget' },
       { name: 'Budget Variance Report', to: '/treasurer/budget-variance', icon: PresentationChartBarIcon, description: 'Analyze budget vs actual performance', badge: 'New' },
       { divider: true },
-      { name: 'Cash Flow', to: '/treasurer/cash-flow', icon: CurrencyDollarIcon, description: 'Cash flow analysis' },
+      // { name: 'Cash Flow', to: '/treasurer/cash-flow', icon: CurrencyDollarIcon, description: 'Cash flow analysis' },
   
       { name: 'Financial Statements', to: '/accountant/financial-statements', icon: FinancialStatementsIcon, description: 'View income statement and balance sheet' },
     ],

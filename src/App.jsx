@@ -87,12 +87,13 @@ const MemberGivingPastor = lazy(() => import('./pages/Pastor/MemberGiving'));
 const BudgetApprovals = lazy(() => import('./pages/Pastor/BudgetApprovals'));
 const ActiveBudgets = lazy(() => import('./pages/Pastor/ActiveBudgets'));
 const BudgetDetails = lazy(() => import('./pages/Budgets/BudgetDetails'));
+const BudgetReview = lazy(() => import('./pages/Pastor/BudgetReview'));
 
 // ========== LAZY LOAD TREASURER PAGES ==========
 const TreasurerDashboard = lazy(() => import('./pages/Treasurer/TreasurerDashboard'));
 const TransactionApprovals = lazy(() => import('./pages/Treasurer/TransactionApprovals'));
 const ExpenseApprovalsTreasurer = lazy(() => import('./pages/Treasurer/ExpenseApprovals'));
-const CashFlow = lazy(() => import('./pages/Treasurer/CashFlow'));
+// const CashFlow = lazy(() => import('./pages/Treasurer/CashFlow'));
 const FinancialOverview = lazy(() => import('./pages/Treasurer/FinancialOverview'));
 const BudgetList = lazy(() => import('./pages/Treasurer/BudgetList'));
 const BudgetForm = lazy(() => import('./pages/Treasurer/BudgetForm'));
@@ -332,20 +333,20 @@ function App() {
 
                                   {/* ========== TREASURER ROUTES ========== */}
                                   <Route path="/treasurer">
-                                    <Route index element={<Navigate to="/treasurer/dashboard" replace />} />
-                                    <Route path="dashboard" element={<TreasurerDashboard />} />
-                                    <Route path="budgets">
-                                      <Route index element={<BudgetList />} />
-                                      <Route path="create" element={<BudgetForm />} />
-                                      <Route path=":id" element={<BudgetDetail />} />
-                                      <Route path="edit/:id" element={<BudgetForm />} />
-                                    </Route>
-                                    <Route path="budget-variance" element={<BudgetVarianceReport />} />
-                                    <Route path="transaction-approvals" element={<TransactionApprovals />} />
-                                    <Route path="expense-approvals" element={<ExpenseApprovalsTreasurer />} />
-                                    <Route path="cash-flow" element={<CashFlow />} />
-                                    <Route path="financial-overview" element={<FinancialOverview />} />
+                                  <Route index element={<Navigate to="/treasurer/dashboard" replace />} />
+                                  <Route path="dashboard" element={<TreasurerDashboard />} />
+                                  <Route path="budgets">
+                                    <Route index element={<BudgetList />} />
+                                    <Route path="create" element={<BudgetForm />} />
+                                    <Route path=":id" element={<BudgetDetail />} />
+                                    <Route path="edit/:id" element={<BudgetForm />} />
                                   </Route>
+                                  <Route path="budget-variance" element={<BudgetVarianceReport />} />
+                                  <Route path="transaction-approvals" element={<TransactionApprovals />} />
+                                  <Route path="expense-approvals" element={<ExpenseApprovalsTreasurer />} />
+                                  {/* <Route path="cash-flow" element={<CashFlow />} /> */}
+                                  <Route path="financial-overview" element={<FinancialOverview />} />
+                                </Route>
 
                                   {/* ========== AUDITOR ROUTES ========== */}
                                   <Route path="/auditor">
@@ -361,9 +362,8 @@ function App() {
                                     <Route index element={<Navigate to="/pastor/dashboard" replace />} />
                                     <Route path="dashboard" element={<PastorDashboard />} />
                                     <Route path="budget-approvals" element={<BudgetApprovals />} />
-                                    <Route path="budgets/:id" element={<BudgetDetails />} />
+                                    <Route path="budgets/:id" element={<BudgetReview />} />         {/* ← was BudgetDetails */}
                                     <Route path="active-budgets" element={<ActiveBudgets />} />
-                                    <Route path="expense-approvals" element={<ExpenseApprovals />} />
                                     <Route path="member-giving" element={<MemberGivingPastor />} />
                                     <Route path="ministry-reports" element={<MinistryReports />} />
                                   </Route>
