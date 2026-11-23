@@ -836,7 +836,7 @@ const fetchDashboardData = useCallback(async (showToast = false) => {
                       <td className="px-6 py-4 whitespace-nowrap text-right">
                         <div className="flex justify-end gap-2">
                           <button
-                            onClick={() => navigate(`/accounting/journal-entries/${entry.id}`)}
+                            onClick={() => navigate(`/accountant/journal-entries/${entry.id}`)}
                             className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg"
                             title="View Details"
                           >

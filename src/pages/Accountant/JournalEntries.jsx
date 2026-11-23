@@ -1,6 +1,7 @@
 // pages/Accountant/JournalEntries.jsx
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { useNavigate } from 'react-router-dom';
 import {
   DocumentTextIcon,
   PlusIcon,
@@ -9,7 +10,6 @@ import {
   CheckCircleIcon,
   XCircleIcon,
   ClockIcon,
-  ArrowDownTrayIcon,
   MagnifyingGlassIcon,
   EyeIcon,
   ArrowPathIcon,
@@ -24,13 +24,12 @@ import { accountantService } from '../../services/accountant';
 import { approvalService } from '../../services/approval';
 import toast from 'react-hot-toast';
 import LoadingSpinner from '../../components/common/LoadingSpinner';
-import JournalEntryForm from './JournalEntryForm';
 
 const JournalEntries = () => {
+  const navigate = useNavigate();
+
   const [entries, setEntries] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [showForm, setShowForm] = useState(false);
-  const [selectedEntry, setSelectedEntry] = useState(null);
   const [showApprovalHistory, setShowApprovalHistory] = useState(false);
   const [approvalHistory, setApprovalHistory] = useState([]);
   const [refreshTrigger, setRefreshTrigger] = useState(0);
@@ -39,21 +38,21 @@ const JournalEntries = () => {
     startDate: '',
     endDate: '',
     status: '',
-    search: ''
+    search: '',
   });
   const [pagination, setPagination] = useState({
     page: 1,
     perPage: 20,
     total: 0,
-    pages: 0
+    pages: 0,
   });
-  
+
   const searchTimeout = useRef(null);
   const fetchInProgress = useRef(false);
 
   const handleFilterChange = (newFilters) => {
     setFilters(newFilters);
-    setPagination(prev => ({ ...prev, page: 1 }));
+    setPagination((prev) => ({ ...prev, page: 1 }));
   };
 
   const handleStartDateChange = (e) => {
@@ -73,8 +72,7 @@ const JournalEntries = () => {
   };
 
   const handleStatusChange = (e) => {
-    const value = e.target.value;
-    handleFilterChange({ ...filters, status: value });
+    handleFilterChange({ ...filters, status: e.target.value });
   };
 
   const handleSearchChange = (e) => {
@@ -87,61 +85,68 @@ const JournalEntries = () => {
 
   const clearFilters = () => {
     setFilters({ startDate: '', endDate: '', status: '', search: '' });
-    setPagination(prev => ({ ...prev, page: 1 }));
+    setPagination((prev) => ({ ...prev, page: 1 }));
   };
 
-  const fetchEntries = useCallback(async (showLoadingIndicator = true, retryCount = 0) => {
-    if (fetchInProgress.current) return;
+  const fetchEntries = useCallback(
+    async (showLoadingIndicator = true, retryCount = 0) => {
+      if (fetchInProgress.current) return;
+      const maxRetries = 3;
 
-    const maxRetries = 3;
-    
-    try {
-      fetchInProgress.current = true;
-      if (showLoadingIndicator) setLoading(true);
-      
-      const params = {
-        page: pagination.page,
-        perPage: pagination.perPage,
-        ...(filters.startDate && { startDate: filters.startDate }),
-        ...(filters.endDate && { endDate: filters.endDate }),
-        ...(filters.status && { status: filters.status.toUpperCase() }),
-        ...(filters.search && { search: filters.search })
-      };
-      
-      const response = await accountantService.getJournalEntries(params);
-      
-      const processedEntries = (response.entries || []).map(entry => ({
-        ...entry,
-        entry_number: entry.entry_number || entry.journalNumber || '-',
-        entry_date: entry.entry_date || entry.date || null,
-        status: (entry.status || 'DRAFT').toUpperCase(),
-        total_debit: entry.total_debit || entry.lines?.reduce((sum, l) => sum + (l.debit || 0), 0) || 0,
-        total_credit: entry.total_credit || entry.lines?.reduce((sum, l) => sum + (l.credit || 0), 0) || 0,
-        created_by_name: entry.created_by_name || entry.createdBy || 'System'
-      }));
-      
-      setEntries(processedEntries);
-      setPagination({
-        page: response.current_page || 1,
-        perPage: response.per_page || 20,
-        total: response.total || 0,
-        pages: response.pages || 0
-      });
-      
-    } catch (error) {
-      console.error('Error fetching journal entries:', error);
-      if (error.response?.status === 429 && retryCount < maxRetries) {
-        const delay = Math.pow(2, retryCount) * 1000;
+      try {
+        fetchInProgress.current = true;
+        if (showLoadingIndicator) setLoading(true);
+
+        const params = {
+          page: pagination.page,
+          perPage: pagination.perPage,
+          ...(filters.startDate && { startDate: filters.startDate }),
+          ...(filters.endDate && { endDate: filters.endDate }),
+          ...(filters.status && { status: filters.status.toUpperCase() }),
+          ...(filters.search && { search: filters.search }),
+        };
+
+        const response = await accountantService.getJournalEntries(params);
+
+        const processedEntries = (response.entries || []).map((entry) => ({
+          ...entry,
+          entry_number: entry.entry_number || entry.journalNumber || '-',
+          entry_date: entry.entry_date || entry.date || null,
+          status: (entry.status || 'DRAFT').toUpperCase(),
+          total_debit:
+            entry.total_debit ||
+            entry.lines?.reduce((sum, l) => sum + (l.debit || 0), 0) ||
+            0,
+          total_credit:
+            entry.total_credit ||
+            entry.lines?.reduce((sum, l) => sum + (l.credit || 0), 0) ||
+            0,
+          created_by_name: entry.created_by_name || entry.createdBy || 'System',
+        }));
+
+        setEntries(processedEntries);
+        setPagination({
+          page: response.current_page || 1,
+          perPage: response.per_page || 20,
+          total: response.total || 0,
+          pages: response.pages || 0,
+        });
+      } catch (error) {
+        console.error('Error fetching journal entries:', error);
+        if (error.response?.status === 429 && retryCount < maxRetries) {
+          const delay = Math.pow(2, retryCount) * 1000;
+          fetchInProgress.current = false;
+          setTimeout(() => fetchEntries(showLoadingIndicator, retryCount + 1), delay);
+          return;
+        }
+        toast.error('Failed to load journal entries');
+      } finally {
         fetchInProgress.current = false;
-        setTimeout(() => fetchEntries(showLoadingIndicator, retryCount + 1), delay);
-        return;
+        if (showLoadingIndicator) setLoading(false);
       }
-      toast.error('Failed to load journal entries');
-    } finally {
-      fetchInProgress.current = false;
-      if (showLoadingIndicator) setLoading(false);
-    }
-  }, [filters, pagination.page, pagination.perPage]);
+    },
+    [filters, pagination.page, pagination.perPage]
+  );
 
   useEffect(() => {
     const timer = setTimeout(() => fetchEntries(), 300);
@@ -149,10 +154,23 @@ const JournalEntries = () => {
       clearTimeout(timer);
       if (searchTimeout.current) clearTimeout(searchTimeout.current);
     };
-  }, [filters.startDate, filters.endDate, filters.status, filters.search, pagination.page, refreshTrigger, fetchEntries]);
+  }, [
+    filters.startDate,
+    filters.endDate,
+    filters.status,
+    filters.search,
+    pagination.page,
+    refreshTrigger,
+    fetchEntries,
+  ]);
 
   const handlePost = async (id) => {
-    if (!window.confirm('Posting this entry will update account balances and cannot be undone. Continue?')) return;
+    if (
+      !window.confirm(
+        'Posting this entry will update account balances and cannot be undone. Continue?'
+      )
+    )
+      return;
     try {
       await accountantService.postJournalEntry(id);
       toast.success('Journal entry posted to ledger successfully');
@@ -185,9 +203,29 @@ const JournalEntries = () => {
     }
   };
 
+  // FIX #2: unified submit path (used for DRAFT and RETURNED)
+  const handleSubmitForApproval = async (id, isResubmit = false) => {
+    const msg = isResubmit
+      ? 'Resubmit this entry for treasurer approval?'
+      : 'Submit this entry for treasurer approval?';
+    if (!window.confirm(msg)) return;
+    try {
+      await accountantService.submitJournalEntry(id);
+      toast.success(
+        isResubmit ? 'Entry resubmitted' : 'Submitted for treasurer approval'
+      );
+      fetchEntries(false);
+    } catch (error) {
+      toast.error(error.response?.data?.error || 'Failed to submit entry');
+    }
+  };
+
   const handleViewApprovalHistory = async (entryId) => {
     try {
-      const history = await approvalService.getApprovalHistory('journal_entry', entryId);
+      const history = await approvalService.getApprovalHistory(
+        'journal_entry',
+        entryId
+      );
       setApprovalHistory(history.history || []);
       setShowApprovalHistory(true);
     } catch (error) {
@@ -195,47 +233,44 @@ const JournalEntries = () => {
     }
   };
 
-  const handleResubmit = async (entryId) => {
-    if (!window.confirm('Are you sure you want to resubmit this entry for approval?')) return;
-    try {
-      await approvalService.submitForApproval('journal_entry', entryId, 'Resubmitted after corrections');
-      toast.success('Entry resubmitted for treasurer approval');
-      fetchEntries(false);
-    } catch (error) {
-      toast.error(error.response?.data?.error || 'Failed to resubmit entry');
-    }
-  };
-
   const handleRefresh = () => {
-    setRefreshTrigger(prev => prev + 1);
+    setLoading(true);
+    setRefreshTrigger((prev) => prev + 1);
   };
 
   const getStatusBadge = (status) => {
     const styles = {
-      'DRAFT': { bg: 'bg-gray-100', text: 'text-gray-700', icon: <ClockIcon className="h-3 w-3" /> },
-      'PENDING': { bg: 'bg-yellow-100', text: 'text-yellow-800', icon: <ClockIcon className="h-3 w-3" /> },
-      'APPROVED': { bg: 'bg-green-100', text: 'text-green-800', icon: <CheckCircleIcon className="h-3 w-3" /> },
-      'REJECTED': { bg: 'bg-red-100', text: 'text-red-800', icon: <XCircleIcon className="h-3 w-3" /> },
-      'RETURNED': { bg: 'bg-orange-100', text: 'text-orange-800', icon: <ArrowPathIcon className="h-3 w-3" /> },
-      'POSTED': { bg: 'bg-purple-100', text: 'text-purple-800', icon: <CheckCircleIcon className="h-3 w-3" /> },
-      'VOID': { bg: 'bg-gray-100', text: 'text-gray-700', icon: <XCircleIcon className="h-3 w-3" /> }
+      DRAFT: { bg: 'bg-gray-100', text: 'text-gray-700', icon: <ClockIcon className="h-3 w-3" /> },
+      PENDING: { bg: 'bg-yellow-100', text: 'text-yellow-800', icon: <ClockIcon className="h-3 w-3" /> },
+      APPROVED: { bg: 'bg-green-100', text: 'text-green-800', icon: <CheckCircleIcon className="h-3 w-3" /> },
+      REJECTED: { bg: 'bg-red-100', text: 'text-red-800', icon: <XCircleIcon className="h-3 w-3" /> },
+      RETURNED: { bg: 'bg-orange-100', text: 'text-orange-800', icon: <ArrowPathIcon className="h-3 w-3" /> },
+      POSTED: { bg: 'bg-purple-100', text: 'text-purple-800', icon: <CheckCircleIcon className="h-3 w-3" /> },
+      VOID: { bg: 'bg-gray-100', text: 'text-gray-700', icon: <XCircleIcon className="h-3 w-3" /> },
     };
     const s = styles[status] || styles.DRAFT;
     return (
-      <span className={`inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs font-medium ${s.bg} ${s.text}`}>
+      <span
+        className={`inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs font-medium ${s.bg} ${s.text}`}
+      >
         {s.icon}
         {status}
       </span>
     );
   };
 
-  const formatCurrency = (amount) => {
-    return new Intl.NumberFormat('en-GH', { style: 'currency', currency: 'GHS' }).format(amount || 0);
-  };
+  const formatCurrency = (amount) =>
+    new Intl.NumberFormat('en-GH', { style: 'currency', currency: 'GHS' }).format(
+      amount || 0
+    );
 
   const formatDate = (dateString) => {
     if (!dateString) return '-';
-    return new Date(dateString).toLocaleDateString('en-GH', { day: 'numeric', month: 'short', year: 'numeric' });
+    return new Date(dateString).toLocaleDateString('en-GH', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    });
   };
 
   if (loading) return <LoadingSpinner fullScreen />;
@@ -243,7 +278,7 @@ const JournalEntries = () => {
   return (
     <div className="min-h-screen bg-gradient-to-br from-gray-50 to-gray-100">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        {/* Header */}
+        {/* Header — unchanged except the New Entry button now navigates */}
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-6">
           <div>
             <h1 className="text-3xl font-bold text-gray-900">Journal Entries</h1>
@@ -264,10 +299,7 @@ const JournalEntries = () => {
               <ArrowPathIcon className={`h-5 w-5 ${loading ? 'animate-spin' : ''}`} />
             </button>
             <button
-              onClick={() => {
-                setSelectedEntry(null);
-                setShowForm(true);
-              }}
+              onClick={() => navigate('/accountant/journal-entries/add')}
               className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-[rgb(31,178,86)] rounded-xl hover:bg-[rgb(25,142,69)] transition-colors shadow-sm"
             >
               <PlusIcon className="h-5 w-5" />
@@ -276,7 +308,7 @@ const JournalEntries = () => {
           </div>
         </div>
 
-        {/* Filters Section */}
+        {/* Filters — unchanged */}
         <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-4 mb-6">
           <div className="flex items-center justify-between mb-4">
             <button
@@ -313,7 +345,6 @@ const JournalEntries = () => {
                       defaultValue={filters.startDate}
                       onChange={handleStartDateChange}
                       className="w-full pl-9 pr-3 py-2 text-sm border border-gray-200 rounded-lg focus:ring-2 focus:ring-[rgb(31,178,86)] focus:border-transparent"
-                      placeholder="Start Date"
                     />
                   </div>
                   <div className="relative">
@@ -323,7 +354,6 @@ const JournalEntries = () => {
                       defaultValue={filters.endDate}
                       onChange={handleEndDateChange}
                       className="w-full pl-9 pr-3 py-2 text-sm border border-gray-200 rounded-lg focus:ring-2 focus:ring-[rgb(31,178,86)] focus:border-transparent"
-                      placeholder="End Date"
                     />
                   </div>
                   <select
@@ -356,28 +386,28 @@ const JournalEntries = () => {
           </AnimatePresence>
         </div>
 
-        {/* Stats Summary */}
+        {/* Stats — labelled per page */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-6">
           <div className="bg-white rounded-xl p-4 border border-gray-100">
             <p className="text-xs text-gray-500">Total Entries</p>
             <p className="text-2xl font-bold text-gray-900">{pagination.total}</p>
           </div>
           <div className="bg-white rounded-xl p-4 border border-gray-100">
-            <p className="text-xs text-gray-500">Posted</p>
+            <p className="text-xs text-gray-500">Posted (page)</p>
             <p className="text-2xl font-bold text-purple-600">
-              {entries.filter(e => e.status === 'POSTED').length}
+              {entries.filter((e) => e.status === 'POSTED').length}
             </p>
           </div>
           <div className="bg-white rounded-xl p-4 border border-gray-100">
-            <p className="text-xs text-gray-500">Pending</p>
+            <p className="text-xs text-gray-500">Pending (page)</p>
             <p className="text-2xl font-bold text-yellow-600">
-              {entries.filter(e => e.status === 'PENDING').length}
+              {entries.filter((e) => e.status === 'PENDING').length}
             </p>
           </div>
           <div className="bg-white rounded-xl p-4 border border-gray-100">
-            <p className="text-xs text-gray-500">Draft</p>
+            <p className="text-xs text-gray-500">Draft (page)</p>
             <p className="text-2xl font-bold text-gray-600">
-              {entries.filter(e => e.status === 'DRAFT').length}
+              {entries.filter((e) => e.status === 'DRAFT').length}
             </p>
           </div>
         </div>
@@ -403,7 +433,9 @@ const JournalEntries = () => {
                     <td colSpan="7" className="px-6 py-16 text-center">
                       <DocumentTextIcon className="h-12 w-12 text-gray-300 mx-auto mb-3" />
                       <p className="text-gray-500 font-medium">No journal entries found</p>
-                      <p className="text-sm text-gray-400 mt-1">Create your first journal entry to get started.</p>
+                      <p className="text-sm text-gray-400 mt-1">
+                        Create your first journal entry to get started.
+                      </p>
                     </td>
                   </tr>
                 ) : (
@@ -435,21 +467,41 @@ const JournalEntries = () => {
                       </td>
                       <td className="px-6 py-4 whitespace-nowrap text-right text-sm">
                         <div className="flex justify-end gap-1">
+                          {/* View entry */}
+                          <button
+                            onClick={() =>
+                              navigate(`/accountant/journal-entries/view/${entry.id}`)
+                            }
+                            className="p-1.5 text-gray-600 hover:bg-gray-100 rounded-lg transition-colors"
+                            title="View entry"
+                          >
+                            <DocumentTextIcon className="h-4 w-4" />
+                          </button>
+
+                          {/* Approval history */}
                           <button
                             onClick={() => handleViewApprovalHistory(entry.id)}
                             className="p-1.5 text-purple-600 hover:bg-purple-50 rounded-lg transition-colors"
-                            title="View Approval History"
+                            title="Approval history"
                           >
                             <EyeIcon className="h-4 w-4" />
                           </button>
-                          
+
                           {entry.status === 'DRAFT' && (
                             <>
                               <button
-                                onClick={() => {
-                                  setSelectedEntry(entry);
-                                  setShowForm(true);
-                                }}
+                                onClick={() => handleSubmitForApproval(entry.id)}
+                                className="px-3 py-1.5 text-xs font-medium text-white bg-[rgb(31,178,86)] rounded-lg hover:bg-[rgb(25,142,69)] transition-colors"
+                                title="Submit for approval"
+                              >
+                                Submit
+                              </button>
+                              <button
+                                onClick={() =>
+                                  navigate(
+                                    `/accountant/journal-entries/edit/${entry.id}`
+                                  )
+                                }
                                 className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
                                 title="Edit"
                               >
@@ -464,21 +516,22 @@ const JournalEntries = () => {
                               </button>
                             </>
                           )}
-                          
+
                           {entry.status === 'RETURNED' && (
                             <>
                               <button
-                                onClick={() => {
-                                  setSelectedEntry(entry);
-                                  setShowForm(true);
-                                }}
+                                onClick={() =>
+                                  navigate(
+                                    `/accountant/journal-entries/edit/${entry.id}`
+                                  )
+                                }
                                 className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
                                 title="Edit"
                               >
                                 <PencilIcon className="h-4 w-4" />
                               </button>
                               <button
-                                onClick={() => handleResubmit(entry.id)}
+                                onClick={() => handleSubmitForApproval(entry.id, true)}
                                 className="p-1.5 text-green-600 hover:bg-green-50 rounded-lg transition-colors"
                                 title="Resubmit"
                               >
@@ -486,7 +539,30 @@ const JournalEntries = () => {
                               </button>
                             </>
                           )}
-                          
+
+                          {entry.status === 'REJECTED' && (
+                            <>
+                              <button
+                                onClick={() =>
+                                  navigate(
+                                    `/accountant/journal-entries/edit/${entry.id}`
+                                  )
+                                }
+                                className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
+                                title="Edit"
+                              >
+                                <PencilIcon className="h-4 w-4" />
+                              </button>
+                              <button
+                                onClick={() => handleDelete(entry.id)}
+                                className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg transition-colors"
+                                title="Delete"
+                              >
+                                <TrashIcon className="h-4 w-4" />
+                              </button>
+                            </>
+                          )}
+
                           {entry.status === 'APPROVED' && (
                             <button
                               onClick={() => handlePost(entry.id)}
@@ -495,7 +571,7 @@ const JournalEntries = () => {
                               Post
                             </button>
                           )}
-                          
+
                           {entry.status === 'POSTED' && (
                             <button
                               onClick={() => handleVoid(entry.id)}
@@ -514,15 +590,19 @@ const JournalEntries = () => {
             </table>
           </div>
 
-          {/* Pagination */}
+          {/* Pagination — unchanged */}
           {pagination.pages > 1 && (
             <div className="px-6 py-4 bg-gray-50 border-t border-gray-100 flex items-center justify-between">
               <div className="text-sm text-gray-500">
-                Showing {(pagination.page - 1) * pagination.perPage + 1} - {Math.min(pagination.page * pagination.perPage, pagination.total)} of {pagination.total}
+                Showing {(pagination.page - 1) * pagination.perPage + 1} -{' '}
+                {Math.min(pagination.page * pagination.perPage, pagination.total)} of{' '}
+                {pagination.total}
               </div>
               <div className="flex items-center gap-2">
                 <button
-                  onClick={() => setPagination({ ...pagination, page: pagination.page - 1 })}
+                  onClick={() =>
+                    setPagination({ ...pagination, page: pagination.page - 1 })
+                  }
                   disabled={pagination.page === 1}
                   className="p-2 text-gray-600 disabled:opacity-50 disabled:cursor-not-allowed hover:bg-gray-100 rounded-lg transition-colors"
                 >
@@ -531,19 +611,17 @@ const JournalEntries = () => {
                 <div className="flex gap-1">
                   {Array.from({ length: Math.min(5, pagination.pages) }, (_, i) => {
                     let pageNum;
-                    if (pagination.pages <= 5) {
-                      pageNum = i + 1;
-                    } else if (pagination.page <= 3) {
-                      pageNum = i + 1;
-                    } else if (pagination.page >= pagination.pages - 2) {
+                    if (pagination.pages <= 5) pageNum = i + 1;
+                    else if (pagination.page <= 3) pageNum = i + 1;
+                    else if (pagination.page >= pagination.pages - 2)
                       pageNum = pagination.pages - 4 + i;
-                    } else {
-                      pageNum = pagination.page - 2 + i;
-                    }
+                    else pageNum = pagination.page - 2 + i;
                     return (
                       <button
                         key={pageNum}
-                        onClick={() => setPagination({ ...pagination, page: pageNum })}
+                        onClick={() =>
+                          setPagination({ ...pagination, page: pageNum })
+                        }
                         className={`w-8 h-8 text-sm rounded-lg transition-colors ${
                           pagination.page === pageNum
                             ? 'bg-[rgb(31,178,86)] text-white'
@@ -556,7 +634,9 @@ const JournalEntries = () => {
                   })}
                 </div>
                 <button
-                  onClick={() => setPagination({ ...pagination, page: pagination.page + 1 })}
+                  onClick={() =>
+                    setPagination({ ...pagination, page: pagination.page + 1 })
+                  }
                   disabled={pagination.page === pagination.pages}
                   className="p-2 text-gray-600 disabled:opacity-50 disabled:cursor-not-allowed hover:bg-gray-100 rounded-lg transition-colors"
                 >
@@ -567,23 +647,7 @@ const JournalEntries = () => {
           )}
         </div>
 
-        {/* Journal Entry Form Modal */}
-        {showForm && (
-          <JournalEntryForm
-            entry={selectedEntry}
-            onClose={() => {
-              setShowForm(false);
-              setSelectedEntry(null);
-            }}
-            onSuccess={() => {
-              setShowForm(false);
-              setSelectedEntry(null);
-              setRefreshTrigger(prev => prev + 1);
-            }}
-          />
-        )}
-
-        {/* Approval History Modal */}
+        {/* Approval History Modal — unchanged */}
         <AnimatePresence>
           {showApprovalHistory && (
             <motion.div
@@ -613,21 +677,32 @@ const JournalEntries = () => {
                   <div className="space-y-4">
                     {approvalHistory.length > 0 ? (
                       approvalHistory.map((item, index) => (
-                        <div key={index} className="border-l-4 border-green-500 pl-4 py-2">
+                        <div
+                          key={index}
+                          className="border-l-4 border-green-500 pl-4 py-2"
+                        >
                           <div className="flex justify-between items-center mb-2">
-                            <span className={`px-2 py-1 text-xs font-medium rounded-full ${
-                              item.action === 'APPROVED' ? 'bg-green-100 text-green-800' :
-                              item.action === 'REJECTED' ? 'bg-red-100 text-red-800' :
-                              'bg-blue-100 text-blue-800'
-                            }`}>
+                            <span
+                              className={`px-2 py-1 text-xs font-medium rounded-full ${
+                                item.action === 'APPROVED'
+                                  ? 'bg-green-100 text-green-800'
+                                  : item.action === 'REJECTED'
+                                  ? 'bg-red-100 text-red-800'
+                                  : 'bg-blue-100 text-blue-800'
+                              }`}
+                            >
                               {item.action}
                             </span>
                             <span className="text-xs text-gray-500">
                               {formatDate(item.timestamp)}
                             </span>
                           </div>
-                          <p className="text-sm text-gray-600 mt-1">{item.comments || 'No comments'}</p>
-                          <p className="text-xs text-gray-400 mt-1">By: {item.user || 'Unknown'}</p>
+                          <p className="text-sm text-gray-600 mt-1">
+                            {item.comments || 'No comments'}
+                          </p>
+                          <p className="text-xs text-gray-400 mt-1">
+                            By: {item.user || 'Unknown'}
+                          </p>
                         </div>
                       ))
                     ) : (

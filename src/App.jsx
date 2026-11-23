@@ -258,6 +258,7 @@ function App() {
                                     <Route path="journal-entries">
                                       <Route index element={<JournalEntries />} />
                                       <Route path="add" element={<AddJournalEntry />} />
+                                      <Route path="edit/:id" element={<AddJournalEntry />} />
                                       <Route path="view/:id" element={<JournalEntryView />} />
                                     </Route>
                                     <Route path="pending-approvals" element={<PendingApprovals />} />

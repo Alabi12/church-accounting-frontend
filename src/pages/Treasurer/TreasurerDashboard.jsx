@@ -451,7 +451,7 @@ const TreasurerDashboard = () => {
           ]}
           onApprove={handleApproveJournal}
           onReject={handleRejectJournal}
-          onView={(id) => navigate(`/accounting/journal-entries/${id}`)}
+          onView={(id) => navigate(`/accountant/journal-entries/view/${id}`)}
           emptyMessage="No journal entries pending approval"
         />
 
