@@ -1,269 +1,222 @@
-import React, { useState, useEffect } from 'react';
+// src/pages/Payroll/PayslipList.jsx
+import React, { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
-import { motion } from 'framer-motion';
 import {
   DocumentTextIcon,
-  ArrowDownTrayIcon,
-  EnvelopeIcon,
   EyeIcon,
-  MagnifyingGlassIcon as SearchIcon,
-  CalendarIcon,
-  UserGroupIcon,
+  ArrowDownTrayIcon,
   CheckCircleIcon,
   XCircleIcon,
-  ClockIcon,
+  EnvelopeIcon,
+  CalendarIcon,
+  MagnifyingGlassIcon,
 } from '@heroicons/react/24/outline';
 import { payrollService } from '../../services/payrollService';
-import toast from 'react-hot-toast';
 import LoadingSpinner from '../../components/common/LoadingSpinner';
+import ErrorAlert from '../../components/common/ErrorAlert';
+import { format } from 'date-fns';
 
-const PayslipList = () => {
-  const navigate = useNavigate();
-  const [payslips, setPayslips] = useState([]);
-  const [loading, setLoading] = useState(true);
+function PayslipList() {
+ const [employeeFilter, setEmployeeFilter] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
-  const [selectedRun, setSelectedRun] = useState('all');
-  const [runs, setRuns] = useState([]);
 
-  useEffect(() => {
-    fetchPayslips();
-    fetchRuns();
-  }, [selectedRun]);
-
-  const fetchPayslips = async () => {
-    try {
-      setLoading(true);
-      let response;
-      if (selectedRun !== 'all') {
-        response = await payrollService.getPayrollRunPayslips(selectedRun);
-        setPayslips(response.payslips || []);
+  // Fetch payslips - if no employee selected, fetch all
+  const { data, isLoading, error } = useQuery({
+    queryKey: ['payslips', employeeFilter],
+    queryFn: () => {
+      if (employeeFilter) {
+        return payrollService.getPayslips(employeeFilter);
       } else {
-        response = await payrollService.getPayslips();
-        setPayslips(response.payslips || []);
+        // You need to implement this in your service
+        return payrollService.getAllPayslips?.() || Promise.resolve({ data: { payslips: [] } });
       }
-    } catch (error) {
-      console.error('Error fetching payslips:', error);
-      toast.error('Failed to load payslips');
-    } finally {
-      setLoading(false);
-    }
+    },
+  });
+
+  const formatDate = (dateString) => {
+    if (!dateString) return 'N/A';
+    return format(new Date(dateString), 'dd MMM yyyy');
   };
 
-  const fetchRuns = async () => {
+  const handleDownload = async (payslipId) => {
     try {
-      const response = await payrollService.getPayrollRuns({ status: 'processed' });
-      setRuns(response.runs || []);
-    } catch (error) {
-      console.error('Error fetching runs:', error);
-    }
-  };
-
-  const handleDownload = async (id, payslipNumber) => {
-    try {
-      const response = await payrollService.downloadPayslip(id);
+      const response = await payrollService.downloadPayslip(payslipId);
       const url = window.URL.createObjectURL(new Blob([response.data]));
       const link = document.createElement('a');
       link.href = url;
-      link.setAttribute('download', `payslip_${payslipNumber}.pdf`);
+      link.setAttribute('download', `payslip-${payslipId}.pdf`);
       document.body.appendChild(link);
       link.click();
-      document.body.removeChild(link);
-      window.URL.revokeObjectURL(url);
-      toast.success('Payslip downloaded');
+      link.remove();
     } catch (error) {
       console.error('Error downloading payslip:', error);
-      toast.error('Failed to download payslip');
     }
   };
 
-  const handleEmail = async (id) => {
-    if (!window.confirm('Email this payslip to the employee?')) return;
-    try {
-      await payrollService.emailPayslip(id);
-      toast.success('Payslip emailed successfully');
-    } catch (error) {
-      toast.error('Failed to email payslip');
-    }
-  };
+  if (isLoading) return <LoadingSpinner />;
+  if (error) return <ErrorAlert message="Failed to load payslips" />;
 
-  const formatCurrency = (amount) => {
-    return new Intl.NumberFormat('en-GH', {
-      style: 'currency',
-      currency: 'GHS',
-    }).format(amount || 0);
-  };
-
-  const formatDate = (dateString) => {
-    if (!dateString) return '-';
-    return new Date(dateString).toLocaleDateString('en-GH', {
-      day: 'numeric',
-      month: 'short',
-      year: 'numeric'
-    });
-  };
-
-  // Filter payslips based on search term
-  const filteredPayslips = payslips.filter(p => 
-    p.employee_name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    p.payslip_number?.toLowerCase().includes(searchTerm.toLowerCase())
-  );
-
-  if (loading) return <LoadingSpinner />;
+  const payslips = data?.data?.payslips || [];
 
   return (
-    <div className="min-h-screen bg-gray-50 py-8">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        {/* Header */}
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-6">
-          <div>
-            <h1 className="text-3xl font-bold text-gray-900">Payslips</h1>
-            <p className="text-sm text-gray-500 mt-1">
-              View, download, and email employee payslips
-            </p>
-          </div>
-          <div className="flex items-center gap-2">
-            <div className="relative">
-              <SearchIcon className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
-              <input
-                type="text"
-                placeholder="Search employee or payslip..."
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                className="pl-9 pr-3 py-2 border border-gray-200 rounded-lg text-sm w-64"
-              />
-            </div>
-            <select
-              value={selectedRun}
-              onChange={(e) => setSelectedRun(e.target.value)}
-              className="px-3 py-2 border border-gray-200 rounded-lg text-sm"
-            >
-              <option value="all">All Runs</option>
-              {runs.map(run => (
-                <option key={run.id} value={run.id}>{run.run_number}</option>
-              ))}
-            </select>
-          </div>
+    <div className="px-4 sm:px-6 lg:px-8 py-8">
+      {/* Header */}
+      <div className="sm:flex sm:items-center">
+        <div className="sm:flex-auto">
+          <h1 className="text-2xl font-semibold text-gray-900">Payslips</h1>
+          <p className="mt-2 text-sm text-gray-700">
+            View and download employee payslips.
+          </p>
         </div>
+      </div>
 
-        {/* Stats Summary */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
-          <div className="bg-white rounded-xl p-4 border border-gray-100">
-            <p className="text-xs text-gray-500">Total Payslips</p>
-            <p className="text-2xl font-bold text-gray-900">{filteredPayslips.length}</p>
+      {/* Search */}
+      <div className="mt-6">
+        <div className="relative max-w-lg">
+          <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3">
+            <MagnifyingGlassIcon className="h-5 w-5 text-gray-400" />
           </div>
-          <div className="bg-white rounded-xl p-4 border border-gray-100">
-            <p className="text-xs text-gray-500">Total Gross Pay</p>
-            <p className="text-2xl font-bold text-green-600">
-              {formatCurrency(filteredPayslips.reduce((sum, p) => sum + (p.gross_pay || 0), 0))}
-            </p>
-          </div>
-          <div className="bg-white rounded-xl p-4 border border-gray-100">
-            <p className="text-xs text-gray-500">Total Net Pay</p>
-            <p className="text-2xl font-bold text-[rgb(31,178,86)]">
-              {formatCurrency(filteredPayslips.reduce((sum, p) => sum + (p.net_pay || 0), 0))}
-            </p>
-          </div>
-          <div className="bg-white rounded-xl p-4 border border-gray-100">
-            <p className="text-xs text-gray-500">Employees</p>
-            <p className="text-2xl font-bold text-blue-600">
-              {new Set(filteredPayslips.map(p => p.employee_id)).size}
-            </p>
-          </div>
+          <input
+            type="text"
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            placeholder="Search by employee name or payslip number..."
+            className="block w-full rounded-md border-0 py-2 pl-10 pr-3 text-gray-900 ring-1 ring-inset ring-gray-300 placeholder:text-gray-400 focus:ring-2 focus:ring-inset focus:ring-[rgb(31,178,86)] sm:text-sm"
+          />
         </div>
+      </div>
 
-        {/* Payslips Table */}
-        <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="min-w-full divide-y divide-gray-200">
-              <thead className="bg-gray-50">
-                <tr>
-                  <th className="px-6 py-4 text-left text-xs font-medium text-gray-500 uppercase">Payslip #</th>
-                  <th className="px-6 py-4 text-left text-xs font-medium text-gray-500 uppercase">Employee</th>
-                  <th className="px-6 py-4 text-left text-xs font-medium text-gray-500 uppercase">Period</th>
-                  <th className="px-6 py-4 text-right text-xs font-medium text-gray-500 uppercase">Gross Pay</th>
-                  <th className="px-6 py-4 text-right text-xs font-medium text-gray-500 uppercase">Net Pay</th>
-                  <th className="px-6 py-4 text-center text-xs font-medium text-gray-500 uppercase">Status</th>
-                  <th className="px-6 py-4 text-right text-xs font-medium text-gray-500 uppercase">Actions</th>
-                 </tr>
-              </thead>
-              <tbody className="bg-white divide-y divide-gray-100">
-                {filteredPayslips.length === 0 ? (
+      {/* Payslips Table */}
+      <div className="mt-8 flow-root">
+        <div className="-mx-4 -my-2 overflow-x-auto sm:-mx-6 lg:-mx-8">
+          <div className="inline-block min-w-full py-2 align-middle sm:px-6 lg:px-8">
+            <div className="overflow-hidden shadow ring-1 ring-black ring-opacity-5 sm:rounded-lg">
+              <table className="min-w-full divide-y divide-gray-300">
+                <thead className="bg-gray-50">
                   <tr>
-                    <td colSpan="7" className="px-6 py-16 text-center">
-                      <DocumentTextIcon className="h-12 w-12 text-gray-300 mx-auto mb-3" />
-                      <p className="text-gray-500 font-medium">No payslips found</p>
-                      <p className="text-sm text-gray-400 mt-1">Generate payslips from approved payroll runs.</p>
-                    </td>
+                    <th scope="col" className="py-3.5 pl-4 pr-3 text-left text-sm font-semibold text-gray-900 sm:pl-6">
+                      Employee
+                    </th>
+                    <th scope="col" className="px-3 py-3.5 text-left text-sm font-semibold text-gray-900">
+                      Payslip Number
+                    </th>
+                    <th scope="col" className="px-3 py-3.5 text-left text-sm font-semibold text-gray-900">
+                      Pay Period
+                    </th>
+                    <th scope="col" className="px-3 py-3.5 text-right text-sm font-semibold text-gray-900">
+                      Net Pay
+                    </th>
+                    <th scope="col" className="px-3 py-3.5 text-center text-sm font-semibold text-gray-900">
+                      Status
+                    </th>
+                    <th scope="col" className="px-3 py-3.5 text-center text-sm font-semibold text-gray-900">
+                      Emailed
+                    </th>
+                    <th scope="col" className="px-3 py-3.5 text-center text-sm font-semibold text-gray-900">
+                      Viewed
+                    </th>
+                    <th scope="col" className="px-3 py-3.5 text-center text-sm font-semibold text-gray-900">
+                      Signed
+                    </th>
+                    <th scope="col" className="relative py-3.5 pl-3 pr-4 sm:pr-6">
+                      <span className="sr-only">Actions</span>
+                    </th>
                   </tr>
-                ) : (
-                  filteredPayslips.map((payslip, index) => (
-                    <motion.tr
-                      key={payslip.id}
-                      initial={{ opacity: 0, y: 10 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      transition={{ delay: index * 0.03 }}
-                      className="hover:bg-gray-50 transition-colors"
-                    >
-                      <td className="px-6 py-4 whitespace-nowrap">
-                        <p className="text-sm font-medium text-gray-900">{payslip.payslip_number}</p>
-                        <p className="text-xs text-gray-500">Created: {formatDate(payslip.created_at || payslip.generated_at)}</p>
+                </thead>
+                <tbody className="divide-y divide-gray-200 bg-white">
+                  {payslips.map((payslip) => (
+                    <tr key={payslip.id} className="hover:bg-gray-50">
+                      <td className="whitespace-nowrap py-4 pl-4 pr-3 text-sm sm:pl-6">
+                        <div className="font-medium text-gray-900">{payslip.employee_name}</div>
+                        <div className="text-gray-500">{payslip.employee_code}</div>
                       </td>
-                      <td className="px-6 py-4 whitespace-nowrap">
-                        <p className="text-sm font-medium text-gray-900">{payslip.employee_name || 'N/A'}</p>
-                        <p className="text-xs text-gray-500">ID: {payslip.employee_code || 'N/A'}</p>
+                      <td className="whitespace-nowrap px-3 py-4 text-sm text-gray-500">
+                        {payslip.payslip_number}
                       </td>
-                      <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-600">
-                        {payslip.period_start && payslip.period_end 
-                          ? `${formatDate(payslip.period_start)} - ${formatDate(payslip.period_end)}`
-                          : '-'}
+                      <td className="whitespace-nowrap px-3 py-4 text-sm text-gray-500">
+                        {payslip.payroll_period ? (
+                          <>
+                            <div>{formatDate(payslip.payroll_period.start)}</div>
+                            <div className="text-xs">to {formatDate(payslip.payroll_period.end)}</div>
+                          </>
+                        ) : 'N/A'}
                       </td>
-                      <td className="px-6 py-4 whitespace-nowrap text-sm text-right text-green-600">
-                        {formatCurrency(payslip.gross_pay)}
-                      </td>
-                      <td className="px-6 py-4 whitespace-nowrap text-sm text-right font-medium text-[rgb(31,178,86)]">
+                      <td className="whitespace-nowrap px-3 py-4 text-sm text-right font-medium text-[rgb(31,178,86)]">
                         {formatCurrency(payslip.net_pay)}
                       </td>
-                      <td className="px-6 py-4 whitespace-nowrap text-center">
-                        <span className={`inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs font-medium ${payslip.has_pdf !== false ? 'bg-green-100 text-green-800' : 'bg-yellow-100 text-yellow-800'}`}>
-                          {payslip.has_pdf !== false ? <CheckCircleIcon className="h-3 w-3" /> : <ClockIcon className="h-3 w-3" />}
-                          {payslip.has_pdf !== false ? 'Generated' : 'Pending'}
-                        </span>
+                      <td className="whitespace-nowrap px-3 py-4 text-sm text-center">
+                        {payslip.pdf_generated_at ? (
+                          <span className="inline-flex rounded-full bg-green-100 px-2 text-xs font-semibold leading-5 text-green-800">
+                            Generated
+                          </span>
+                        ) : (
+                          <span className="inline-flex rounded-full bg-yellow-100 px-2 text-xs font-semibold leading-5 text-yellow-800">
+                            Pending
+                          </span>
+                        )}
                       </td>
-                      <td className="px-6 py-4 whitespace-nowrap text-right">
+                      <td className="whitespace-nowrap px-3 py-4 text-sm text-center">
+                        {payslip.emailed_at ? (
+                          <div className="flex items-center justify-center">
+                            <CheckCircleIcon className="h-5 w-5 text-green-500" />
+                            <span className="ml-1 text-xs">{formatDate(payslip.emailed_at)}</span>
+                          </div>
+                        ) : (
+                          <XCircleIcon className="h-5 w-5 text-gray-400 mx-auto" />
+                        )}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-4 text-sm text-center">
+                        {payslip.viewed_by_employee ? (
+                          <CheckCircleIcon className="h-5 w-5 text-green-500 mx-auto" />
+                        ) : (
+                          <XCircleIcon className="h-5 w-5 text-gray-400 mx-auto" />
+                        )}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-4 text-sm text-center">
+                        {payslip.signed_at ? (
+                          <CheckCircleIcon className="h-5 w-5 text-green-500 mx-auto" />
+                        ) : (
+                          <XCircleIcon className="h-5 w-5 text-gray-400 mx-auto" />
+                        )}
+                      </td>
+                      <td className="relative whitespace-nowrap py-4 pl-3 pr-4 text-right text-sm font-medium sm:pr-6">
                         <div className="flex justify-end gap-2">
                           <button
                             onClick={() => navigate(`/payroll/payslips/${payslip.id}`)}
-                            className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg"
-                            title="View Details"
+                            className="text-indigo-600 hover:text-indigo-900"
+                            title="View payslip"
                           >
-                            <EyeIcon className="h-4 w-4" />
+                            <EyeIcon className="h-5 w-5" />
                           </button>
-                          <button
-                            onClick={() => handleDownload(payslip.id, payslip.payslip_number)}
-                            className="p-1.5 text-green-600 hover:bg-green-50 rounded-lg"
-                            title="Download PDF"
-                          >
-                            <ArrowDownTrayIcon className="h-4 w-4" />
-                          </button>
-                          <button
-                            onClick={() => handleEmail(payslip.id)}
-                            className="p-1.5 text-purple-600 hover:bg-purple-50 rounded-lg"
-                            title="Email Payslip"
-                          >
-                            <EnvelopeIcon className="h-4 w-4" />
-                          </button>
+                          {payslip.pdf_generated_at && (
+                            <button
+                              onClick={() => handleDownload(payslip.id)}
+                              className="text-green-600 hover:text-green-900"
+                              title="Download PDF"
+                            >
+                              <ArrowDownTrayIcon className="h-5 w-5" />
+                            </button>
+                          )}
                         </div>
                       </td>
-                    </motion.tr>
-                  ))
-                )}
-              </tbody>
-            </table>
+                    </tr>
+                  ))}
+                  {payslips.length === 0 && (
+                    <tr>
+                      <td colSpan="9" className="text-center py-12 text-gray-500">
+                        No payslips found.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       </div>
     </div>
   );
-};
+}
 
 export default PayslipList;

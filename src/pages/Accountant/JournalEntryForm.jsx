@@ -21,6 +21,7 @@ import {
   BuildingOfficeIcon,
 } from '@heroicons/react/24/outline';
 import { accountantService } from '../../services/accountant';
+import { approvalService } from '../../services/approval';
 import AsyncSelect from 'react-select/async';
 import toast from 'react-hot-toast';
 
@@ -52,7 +53,7 @@ const JournalEntryForm = ({ entry, onClose, onSuccess }) => {
     { account_id: '', debit: '', credit: '', description: '' },
     { account_id: '', debit: '', credit: '', description: '' }
   ];
-
+  
   const [formData, setFormData] = useState({
     entry_date: new Date().toISOString().split('T')[0],
     description: '',
@@ -60,7 +61,7 @@ const JournalEntryForm = ({ entry, onClose, onSuccess }) => {
     notes: '',
     lines: getDefaultLines()
   });
-
+  
   const [submitting, setSubmitting] = useState(false);
   const [accounts, setAccounts] = useState([]);
   const [accountsByType, setAccountsByType] = useState({});
@@ -69,7 +70,7 @@ const JournalEntryForm = ({ entry, onClose, onSuccess }) => {
   const [submitForApproval, setSubmitForApproval] = useState(true);
   const [validationErrors, setValidationErrors] = useState([]);
   const [localBalanced, setLocalBalanced] = useState(true);
-
+  
   // Modal state for account selection
   const [showAccountModal, setShowAccountModal] = useState(false);
   const [selectedLineIndex, setSelectedLineIndex] = useState(null);
@@ -90,9 +91,8 @@ const JournalEntryForm = ({ entry, onClose, onSuccess }) => {
   const isEditable = !entry || ['DRAFT', 'RETURNED'].includes(entry.status);
   const difference = Math.abs(totals.debit - totals.credit).toFixed(2);
 
-  // ✅ FIXED: Use getAccountsForJournal() — flat array of REAL DB accounts
   useEffect(() => {
-    fetchAccounts();
+    fetchChartOfAccounts();
   }, []);
 
   useEffect(() => {
@@ -103,62 +103,58 @@ const JournalEntryForm = ({ entry, onClose, onSuccess }) => {
     calculateTotals();
   }, [formData.lines]);
 
-  const fetchAccounts = async () => {
+  const fetchChartOfAccounts = async () => {
     try {
       setLoading(true);
-
-      // ✅ This hits /accounting/accounts?isActive=true → flat array of real DB accounts
-      const response = await accountantService.getAccountsForJournal();
-
-      // getAccountsForJournal returns an array (already unwrapped)
-      const allAccounts = Array.isArray(response)
-        ? response
-        : response?.accounts || [];
-
-      // Group by account_type
+      const response = await accountantService.getChartOfAccounts();
+      
+      // Flatten all accounts into a single array
+      const allAccounts = [
+        ...(response.chart_of_accounts?.ASSET || []),
+        ...(response.chart_of_accounts?.LIABILITY || []),
+        ...(response.chart_of_accounts?.EQUITY || []),
+        ...(response.chart_of_accounts?.REVENUE || []),
+        ...(response.chart_of_accounts?.EXPENSE || [])
+      ];
+      
+      // Group by type for modal
       const byType = {
-        ASSET: [],
-        LIABILITY: [],
-        EQUITY: [],
-        REVENUE: [],
-        EXPENSE: []
+        ASSET: response.chart_of_accounts?.ASSET || [],
+        LIABILITY: response.chart_of_accounts?.LIABILITY || [],
+        EQUITY: response.chart_of_accounts?.EQUITY || [],
+        REVENUE: response.chart_of_accounts?.REVENUE || [],
+        EXPENSE: response.chart_of_accounts?.EXPENSE || []
       };
-
-      allAccounts.forEach((acc) => {
-        const type = acc.account_type || 'OTHER';
-        if (!byType[type]) byType[type] = [];
-        byType[type].push(acc);
+      
+      console.log('📊 Chart of Accounts loaded:', {
+        total: allAccounts.length,
+        byType: Object.keys(byType).map(k => `${k}: ${byType[k].length}`)
       });
-
+      
       setAccounts(allAccounts);
       setAccountsByType(byType);
-
-      if (allAccounts.length === 0) {
-        toast.error('No accounts found. Please create or seed your Chart of Accounts first.');
-      }
+      setLoading(false);
     } catch (error) {
-      console.error('Error fetching accounts:', error);
-      toast.error('Failed to load accounts');
-    } finally {
+      console.error('Error fetching chart of accounts:', error);
+      toast.error('Failed to load chart of accounts');
       setLoading(false);
     }
   };
 
   const initializeForm = () => {
     if (entry) {
+      console.log('Loading entry for edit:', entry);
       setFormData({
         entry_date: entry.entry_date?.split('T')[0] || '',
         description: entry.description || '',
         reference: entry.reference || '',
         notes: entry.notes || '',
-        lines: entry.lines?.length
-          ? entry.lines.map(line => ({
-              account_id: line.account_id,
-              debit: line.debit || '',
-              credit: line.credit || '',
-              description: line.description || ''
-            }))
-          : getDefaultLines()
+        lines: entry.lines?.length ? entry.lines.map(line => ({
+          account_id: line.account_id,
+          debit: line.debit || '',
+          credit: line.credit || '',
+          description: line.description || ''
+        })) : getDefaultLines()
       });
     } else {
       setFormData({
@@ -172,31 +168,24 @@ const JournalEntryForm = ({ entry, onClose, onSuccess }) => {
   };
 
   const loadAccountOptions = async (inputValue) => {
-    if (!inputValue) {
-      return accounts.slice(0, 20).map(acc => ({
-        value: acc.id,
-        label: `${acc.account_code || ''} - ${acc.name}`,
-        type: acc.account_type,
-        category: acc.category,
-        balance: acc.current_balance
-      }));
-    }
-
-    const filtered = accounts.filter(acc =>
+    if (!inputValue) return [];
+    
+    const filtered = accounts.filter(acc => 
       (acc.name?.toLowerCase() || '').includes(inputValue.toLowerCase()) ||
       (acc.account_code?.toLowerCase() || '').includes(inputValue.toLowerCase()) ||
       (acc.account_type?.toLowerCase() || '').includes(inputValue.toLowerCase())
     );
-
+    
     return filtered.slice(0, 50).map(acc => ({
       value: acc.id,
-      label: `${acc.account_code || ''} - ${acc.name}`,
+      label: `${acc.account_code} - ${acc.name}`,
       type: acc.account_type,
       category: acc.category,
       balance: acc.current_balance
     }));
   };
 
+  // Modal functions
   const openAccountModal = (index) => {
     setSelectedLineIndex(index);
     setModalSearchTerm('');
@@ -223,83 +212,113 @@ const JournalEntryForm = ({ entry, onClose, onSuccess }) => {
       const newLines = [...formData.lines];
       newLines[selectedLineIndex].account_id = account.id;
       setFormData({ ...formData, lines: newLines });
-
-      const normalBalance = account.normal_balance ||
+      
+      // Auto-focus on debit/credit based on account type
+      const normalBalance = account.normal_balance || 
         (account.account_type === 'ASSET' || account.account_type === 'EXPENSE' ? 'debit' : 'credit');
-
+      
       setTimeout(() => {
-        const selector = normalBalance === 'debit'
-          ? `input[name="lines.${selectedLineIndex}.debit"]`
-          : `input[name="lines.${selectedLineIndex}.credit"]`;
-        const input = document.querySelector(selector);
-        if (input) input.focus();
+        if (normalBalance === 'debit') {
+          const debitInput = document.querySelector(`input[name="lines.${selectedLineIndex}.debit"]`);
+          if (debitInput) debitInput.focus();
+        } else {
+          const creditInput = document.querySelector(`input[name="lines.${selectedLineIndex}.credit"]`);
+          if (creditInput) creditInput.focus();
+        }
       }, 100);
-
+      
       closeAccountModal();
     }
   };
 
   const getFilteredAccounts = () => {
     let filtered = { ...accountsByType };
-
+    
     if (modalSearchTerm) {
       const searchTerm = modalSearchTerm.toLowerCase();
       filtered = {};
-
+      
       Object.entries(accountsByType).forEach(([type, accList]) => {
-        const matches = accList.filter(acc =>
+        const matches = accList.filter(acc => 
           (acc.name?.toLowerCase() || '').includes(searchTerm) ||
           (acc.account_code?.toLowerCase() || '').includes(searchTerm) ||
           (acc.category?.toLowerCase() || '').includes(searchTerm)
         );
-        if (matches.length > 0) filtered[type] = matches;
+        if (matches.length > 0) {
+          filtered[type] = matches;
+        }
       });
     }
-
+    
     return filtered;
   };
 
   const calculateTotals = () => {
-    const debit = formData.lines.reduce((sum, line) => sum + (parseFloat(line.debit) || 0), 0);
-    const credit = formData.lines.reduce((sum, line) => sum + (parseFloat(line.credit) || 0), 0);
+    const debit = formData.lines.reduce((sum, line) => {
+      return sum + (parseFloat(line.debit) || 0);
+    }, 0);
+    
+    const credit = formData.lines.reduce((sum, line) => {
+      return sum + (parseFloat(line.credit) || 0);
+    }, 0);
+    
     setTotals({ debit, credit });
     setLocalBalanced(Math.abs(debit - credit) < 0.01);
+    
+    console.log('🧮 Calculated totals:', { debit, credit, balanced: Math.abs(debit - credit) < 0.01 });
   };
 
   const validateForm = () => {
     const errors = [];
 
-    if (!formData.entry_date) errors.push('Entry date is required');
-    if (!formData.description.trim()) errors.push('Description is required');
+    // Check date
+    if (!formData.entry_date) {
+      errors.push('Entry date is required');
+    }
 
+    // Check description
+    if (!formData.description.trim()) {
+      errors.push('Description is required');
+    }
+
+    // Check if any line has an account selected
     const hasAccount = formData.lines.some(line => line.account_id);
-    if (!hasAccount) errors.push('At least one account must be selected');
+    if (!hasAccount) {
+      errors.push('At least one account must be selected');
+    }
 
+    // Check if there's at least one debit and one credit
     const hasDebit = formData.lines.some(line => parseFloat(line.debit) > 0);
     const hasCredit = formData.lines.some(line => parseFloat(line.credit) > 0);
+    
     if (!hasDebit || !hasCredit) {
       errors.push('Journal entry must have at least one debit and one credit line');
     }
 
+    // Validate each line
     formData.lines.forEach((line, index) => {
       if (line.account_id) {
         const debit = parseFloat(line.debit) || 0;
         const credit = parseFloat(line.credit) || 0;
+        
+        // Check if line has amount
         if (debit === 0 && credit === 0) {
           errors.push(`Line ${index + 1}: Please enter either debit or credit amount`);
         }
+        
+        // Check if line has both debit and credit
         if (debit > 0 && credit > 0) {
           errors.push(`Line ${index + 1}: Cannot have both debit and credit`);
         }
       } else if (parseFloat(line.debit) > 0 || parseFloat(line.credit) > 0) {
+        // If there's an amount but no account selected
         errors.push(`Line ${index + 1}: Please select an account for this amount`);
       }
     });
 
+    // Check if entry is balanced
     if (!localBalanced) {
-      errors.push(
-        `Entry does not balance: Debits (${totals.debit.toFixed(2)}) must equal Credits (${totals.credit.toFixed(2)})`
-      );
+      errors.push(`Entry does not balance: Debits (${totals.debit.toFixed(2)}) must equal Credits (${totals.credit.toFixed(2)})`);
     }
 
     setValidationErrors(errors);
@@ -308,11 +327,22 @@ const JournalEntryForm = ({ entry, onClose, onSuccess }) => {
 
   const handleLineChange = (index, field, value) => {
     const newLines = [...formData.lines];
-    newLines[index][field] = value;
-
-    if (field === 'debit' && value) newLines[index].credit = '';
-    else if (field === 'credit' && value) newLines[index].debit = '';
-
+    
+    // Handle account_id change
+    if (field === 'account_id') {
+      newLines[index][field] = value;
+    } else {
+      // Handle amount changes
+      newLines[index][field] = value;
+      
+      // Clear opposite field when amount is entered (double-entry principle)
+      if (field === 'debit' && value) {
+        newLines[index].credit = '';
+      } else if (field === 'credit' && value) {
+        newLines[index].debit = '';
+      }
+    }
+    
     setFormData({ ...formData, lines: newLines });
   };
 
@@ -332,119 +362,128 @@ const JournalEntryForm = ({ entry, onClose, onSuccess }) => {
     setFormData({ ...formData, lines: newLines });
   };
 
+  // Function to check line balance for warnings
   const checkLineBalance = (line) => {
     if (!line.account_id || !line.credit) return null;
+    
     const account = accounts.find(a => a.id === line.account_id);
     if (!account || account.account_type !== 'ASSET') return null;
-
+    
     const currentBalance = account.current_balance || 0;
     const requiredAmount = parseFloat(line.credit) || 0;
-
+    
     if (requiredAmount > currentBalance) {
       return {
         hasBalance: false,
         message: `Insufficient funds in ${account.name}. Available: GHS ${currentBalance.toFixed(2)}`
       };
     }
+    
     return null;
   };
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    calculateTotals();
-    if (!validateForm()) {
-      window.scrollTo(0, 0);
+const handleSubmit = async (e) => {
+  e.preventDefault();
+  
+  // Recalculate totals to ensure accuracy
+  calculateTotals();
+  
+  // Validate the form
+  if (!validateForm()) {
+    // Scroll to top to show errors
+    window.scrollTo(0, 0);
+    return;
+  }
+
+  setSubmitting(true);
+  
+  try {
+    // Filter out lines without accounts or amounts
+    const validLines = formData.lines
+      .filter(line => line.account_id && (parseFloat(line.debit) > 0 || parseFloat(line.credit) > 0))
+      .map(line => ({
+        account_id: line.account_id,
+        debit: parseFloat(line.debit) || 0,
+        credit: parseFloat(line.credit) || 0,
+        description: line.description || ''
+      }));
+
+    // Double-check balance before submitting
+    const totalDebit = validLines.reduce((sum, l) => sum + l.debit, 0);
+    const totalCredit = validLines.reduce((sum, l) => sum + l.credit, 0);
+    
+    if (Math.abs(totalDebit - totalCredit) > 0.01) {
+      toast.error(`Balance check failed: Debits (${totalDebit.toFixed(2)}) ≠ Credits (${totalCredit.toFixed(2)})`);
+      setSubmitting(false);
       return;
     }
 
-    setSubmitting(true);
+    // Prepare the data for submission - IMPORTANT: DO NOT include notes field
+    const submitData = {
+      entry_date: formData.entry_date,
+      description: formData.description.trim(),
+      reference: formData.reference || '',
+      // notes: formData.notes || '',  // <-- MAKE SURE THIS IS COMMENTED OUT OR REMOVED
+      lines: validLines,
+      submit_for_approval: submitForApproval
+    };
 
-    try {
-      const validLines = formData.lines
-        .filter(line => line.account_id && (parseFloat(line.debit) > 0 || parseFloat(line.credit) > 0))
-        .map(line => ({
-          account_id: line.account_id,
-          debit: parseFloat(line.debit) || 0,
-          credit: parseFloat(line.credit) || 0,
-          description: line.description || ''
-        }));
+    console.log('📤 Submitting journal entry:', JSON.stringify(submitData, null, 2));
 
-      const submitData = {
-        entry_date: formData.entry_date,
-        description: formData.description.trim(),
-        reference: formData.reference || '',
-        notes: formData.notes || '',
-        lines: validLines,
-        submit_for_approval: submitForApproval
-      };
-
-      if (entry) {
-        await accountantService.updateJournalEntry(entry.id, submitData);
-        toast.success(submitForApproval ? 'Entry updated and submitted for approval' : 'Journal entry updated successfully');
-      } else {
-        await accountantService.createJournalEntry(submitData);
-        toast.success(submitForApproval ? 'Journal entry created and submitted for approval' : 'Journal entry saved as draft');
-      }
-
-      onSuccess();
-    } catch (error) {
-      console.error('❌ Error saving journal entry:', error);
-
-      if (error.response?.data?.code === 'INSUFFICIENT_FUNDS') {
-        setFundsErrors(error.response.data.details || []);
+    let response;
+    
+    if (entry) {
+      response = await accountantService.updateJournalEntry(entry.id, submitData);
+      toast.success(submitForApproval ? 'Entry updated and submitted for approval' : 'Journal entry updated successfully');
+    } else {
+      response = await accountantService.createJournalEntry(submitData);
+      toast.success(submitForApproval ? 'Journal entry created and submitted for approval' : 'Journal entry saved as draft');
+    }
+    
+    console.log('✅ Response:', response);
+    onSuccess();
+    
+  } catch (error) {
+    console.error('❌ Error saving journal entry:', error);
+    
+    // Log the full error details
+    if (error.response) {
+      console.error('Error status:', error.response.status);
+      console.error('Error data:', error.response.data);
+      console.error('Error headers:', error.response.headers);
+      
+      // Check for insufficient funds error
+      if (error.response.data?.code === 'INSUFFICIENT_FUNDS') {
+        const details = error.response.data.details || [];
+        setFundsErrors(details);
         setShowFundsModal(true);
         toast.error('Insufficient funds for this transaction');
       } else {
-        const msg = error.response?.data?.error || error.response?.data?.message || 'Failed to save journal entry';
-        toast.error(msg);
+        const errorMessage = error.response.data?.error || error.response.data?.message || 'Failed to save journal entry';
+        toast.error(errorMessage);
       }
-    } finally {
-      setSubmitting(false);
+    } else if (error.request) {
+      console.error('Error request:', error.request);
+      toast.error('No response from server');
+    } else {
+      console.error('Error message:', error.message);
+      toast.error('Error: ' + error.message);
     }
-  };
-
-  const handleSubmitForApproval = async () => {
-    calculateTotals();
-    if (!validateForm()) {
-      window.scrollTo(0, 0);
-      return;
-    }
-
-    setSubmitting(true);
-
-    try {
-      const validLines = formData.lines
-        .filter(line => line.account_id && (parseFloat(line.debit) > 0 || parseFloat(line.credit) > 0))
-        .map(line => ({
-          account_id: line.account_id,
-          debit: parseFloat(line.debit) || 0,
-          credit: parseFloat(line.credit) || 0,
-          description: line.description || ''
-        }));
-
-      await accountantService.updateJournalEntry(entry.id, {
-        entry_date: formData.entry_date,
-        description: formData.description.trim(),
-        reference: formData.reference || '',
-        notes: formData.notes || '',
-        lines: validLines,
-        submit_for_approval: true
-      });
-
-      toast.success('Journal entry submitted for approval');
-      onSuccess();
-    } catch (error) {
-      console.error('❌ Error submitting for approval:', error);
-      toast.error(error.response?.data?.error || 'Failed to submit for approval');
-    } finally {
-      setSubmitting(false);
-    }
-  };
+  } finally {
+    setSubmitting(false);
+  }
+};
 
   const getSubmitButtonText = () => {
-    if (!entry) return submitForApproval ? 'Create & Submit for Approval' : 'Save as Draft';
-    if (entry.status === 'RETURNED') return 'Resubmit for Approval';
-    if (entry.status === 'DRAFT') return submitForApproval ? 'Submit for Approval' : 'Save as Draft';
+    if (!entry) {
+      return submitForApproval ? 'Create & Submit for Approval' : 'Save as Draft';
+    }
+    if (entry.status === 'RETURNED') {
+      return 'Resubmit for Approval';
+    }
+    if (entry.status === 'DRAFT') {
+      return submitForApproval ? 'Submit for Approval' : 'Save as Draft';
+    }
     return 'Update Entry';
   };
 
@@ -453,7 +492,7 @@ const JournalEntryForm = ({ entry, onClose, onSuccess }) => {
       <div className="fixed inset-0 bg-gray-500 bg-opacity-75 flex items-center justify-center z-50">
         <div className="bg-white rounded-lg p-6">
           <ArrowPathIcon className="animate-spin h-8 w-8 text-green-600 mx-auto" />
-          <p className="text-center mt-2">Loading accounts...</p>
+          <p className="text-center mt-2">Loading chart of accounts...</p>
         </div>
       </div>
     );
@@ -480,44 +519,6 @@ const JournalEntryForm = ({ entry, onClose, onSuccess }) => {
             <XCircleIcon className="h-6 w-6 text-gray-400 hover:text-gray-500" />
           </button>
         </div>
-
-        {/* No-accounts warning */}
-        {accounts.length === 0 && (
-          <div className="mb-4 p-3 bg-red-50 rounded-lg border border-red-200 flex items-start gap-2">
-            <ExclamationTriangleIcon className="h-5 w-5 text-red-600 mt-0.5 flex-shrink-0" />
-            <div>
-              <p className="text-sm font-medium text-red-800">No accounts available</p>
-              <p className="text-xs text-red-700 mt-1">
-                Create or seed accounts in the Chart of Accounts before making journal entries.
-              </p>
-            </div>
-          </div>
-        )}
-
-        {/* Status Display for Existing Entries */}
-        {entry && (
-          <div className={`mb-4 p-3 rounded-lg border ${
-            entry.status === 'POSTED' ? 'bg-green-50 border-green-200' :
-            entry.status === 'PENDING' ? 'bg-yellow-50 border-yellow-200' :
-            entry.status === 'DRAFT' ? 'bg-gray-50 border-gray-200' : 'bg-red-50 border-red-200'
-          }`}>
-            <div className="flex items-center">
-              {entry.status === 'POSTED' && <CheckCircleIcon className="h-5 w-5 text-green-600 mr-2" />}
-              {entry.status === 'PENDING' && <ClockIcon className="h-5 w-5 text-yellow-600 mr-2" />}
-              {entry.status === 'DRAFT' && <ArrowPathIcon className="h-5 w-5 text-gray-600 mr-2" />}
-              <span className="font-medium">Status: {entry.status}</span>
-            </div>
-            {entry.status === 'PENDING' && (
-              <p className="text-sm text-yellow-700 mt-1">Waiting for treasurer approval</p>
-            )}
-            {entry.status === 'POSTED' && (
-              <p className="text-sm text-green-700 mt-1">Entry has been posted to the ledger</p>
-            )}
-            {entry.status === 'DRAFT' && (
-              <p className="text-sm text-gray-600 mt-1">This entry is in draft mode. Edit and submit for approval when ready.</p>
-            )}
-          </div>
-        )}
 
         {/* Account Types Summary */}
         <div className="grid grid-cols-5 gap-2 mb-4">
@@ -579,6 +580,7 @@ const JournalEntryForm = ({ entry, onClose, onSuccess }) => {
             </div>
           </div>
 
+          {/* Description */}
           <div>
             <label className="block text-sm font-medium mb-1">
               Description <span className="text-red-500">*</span>
@@ -594,6 +596,7 @@ const JournalEntryForm = ({ entry, onClose, onSuccess }) => {
             />
           </div>
 
+          {/* Notes for Treasurer */}
           {isEditable && (
             <div>
               <label className="block text-sm font-medium mb-1">Notes for Treasurer</label>
@@ -613,7 +616,8 @@ const JournalEntryForm = ({ entry, onClose, onSuccess }) => {
               <h3 className="text-sm font-medium">Journal Lines (Double-Entry)</h3>
               <span className="text-xs text-gray-500">Total Debits must equal Total Credits</span>
             </div>
-
+            
+            {/* Headers */}
             <div className="grid grid-cols-12 gap-2 mb-2 px-2 text-xs font-medium text-gray-500">
               <div className="col-span-4">Account *</div>
               <div className="col-span-2 text-green-600">Debit (DR)</div>
@@ -622,9 +626,10 @@ const JournalEntryForm = ({ entry, onClose, onSuccess }) => {
               <div className="col-span-1"></div>
             </div>
 
+            {/* Lines */}
             {formData.lines.map((line, index) => {
               const balanceWarning = checkLineBalance(line);
-
+              
               return (
                 <div key={index} className="grid grid-cols-12 gap-2 mb-2">
                   <div className="col-span-4">
@@ -635,19 +640,16 @@ const JournalEntryForm = ({ entry, onClose, onSuccess }) => {
                           loadOptions={loadAccountOptions}
                           defaultOptions={accounts.slice(0, 20).map(acc => ({
                             value: acc.id,
-                            label: `${acc.account_code || ''} - ${acc.name}`,
+                            label: `${acc.account_code} - ${acc.name}`,
                             type: acc.account_type
                           }))}
                           value={line.account_id ? {
                             value: line.account_id,
-                            label: (() => {
-                              const acc = accounts.find(a => a.id === line.account_id);
-                              return acc ? `${acc.account_code || ''} - ${acc.name}` : 'Selected';
-                            })()
+                            label: accounts.find(a => a.id === line.account_id)?.name || 'Selected'
                           } : null}
                           onChange={(selected) => handleLineChange(index, 'account_id', selected?.value)}
                           placeholder="Search accounts..."
-                          isDisabled={!isEditable || accounts.length === 0}
+                          isDisabled={!isEditable}
                           className="text-sm"
                           formatOptionLabel={(option) => (
                             <div className="flex items-center">
@@ -660,9 +662,8 @@ const JournalEntryForm = ({ entry, onClose, onSuccess }) => {
                       <button
                         type="button"
                         onClick={() => openAccountModal(index)}
-                        className="px-3 py-1 bg-gray-200 rounded hover:bg-gray-300 disabled:opacity-50"
+                        className="px-3 py-1 bg-gray-200 rounded hover:bg-gray-300"
                         title="Browse all accounts"
-                        disabled={accounts.length === 0}
                       >
                         <MagnifyingGlassIcon className="h-4 w-4" />
                       </button>
@@ -715,7 +716,8 @@ const JournalEntryForm = ({ entry, onClose, onSuccess }) => {
                       </button>
                     )}
                   </div>
-
+                  
+                  {/* Balance warning message */}
                   {balanceWarning && (
                     <div className="col-span-12 text-xs text-red-600 mt-1">
                       ⚠️ {balanceWarning.message}
@@ -725,6 +727,7 @@ const JournalEntryForm = ({ entry, onClose, onSuccess }) => {
               );
             })}
 
+            {/* Add Line Button */}
             {isEditable && (
               <button
                 type="button"
@@ -737,30 +740,34 @@ const JournalEntryForm = ({ entry, onClose, onSuccess }) => {
             )}
           </div>
 
-          {/* Totals */}
+          {/* Totals and Balance Check */}
           <div className={`rounded-lg p-4 ${localBalanced ? 'bg-green-50 border border-green-200' : 'bg-red-50 border border-red-200'}`}>
             <div className="grid grid-cols-2 gap-4">
               <div>
                 <span className="text-sm font-medium">Total Debits:</span>
-                <span className="ml-2 text-lg font-bold text-green-600">GHS {totals.debit.toFixed(2)}</span>
+                <span className="ml-2 text-lg font-bold text-green-600">
+                  GHS {totals.debit.toFixed(2)}
+                </span>
               </div>
               <div>
                 <span className="text-sm font-medium">Total Credits:</span>
-                <span className="ml-2 text-lg font-bold text-red-600">GHS {totals.credit.toFixed(2)}</span>
+                <span className="ml-2 text-lg font-bold text-red-600">
+                  GHS {totals.credit.toFixed(2)}
+                </span>
               </div>
             </div>
             <div className="mt-2 flex items-center">
               <CalculatorIcon className={`h-5 w-5 mr-2 ${localBalanced ? 'text-green-600' : 'text-red-600'}`} />
               <span className={`text-sm font-medium ${localBalanced ? 'text-green-600' : 'text-red-600'}`}>
-                {localBalanced
-                  ? '✓ Entry is balanced (DR = CR)'
+                {localBalanced 
+                  ? '✓ Entry is balanced (DR = CR)' 
                   : `✗ Not balanced (Difference: GHS ${difference})`}
               </span>
             </div>
           </div>
 
           {/* Submit for Approval Checkbox */}
-          {isEditable && entry?.status !== 'POSTED' && (
+          {isEditable && (
             <div className="flex items-center">
               <input
                 type="checkbox"
@@ -775,7 +782,7 @@ const JournalEntryForm = ({ entry, onClose, onSuccess }) => {
             </div>
           )}
 
-          {/* Actions */}
+          {/* Action Buttons */}
           <div className="flex justify-end space-x-3 pt-4 border-t">
             <button
               type="button"
@@ -785,15 +792,16 @@ const JournalEntryForm = ({ entry, onClose, onSuccess }) => {
               Cancel
             </button>
 
-            {isEditable && entry?.status !== 'POSTED' && (
+            {isEditable && (
               <button
                 type="submit"
-                disabled={submitting || !localBalanced || accounts.length === 0}
+                disabled={submitting || !localBalanced}
                 className="px-4 py-2 bg-green-600 text-white rounded-md hover:bg-green-700 disabled:opacity-50 flex items-center"
               >
                 {submitting ? (
                   <span className="flex items-center">
-                    <ArrowPathIcon className="animate-spin h-4 w-4 mr-2" /> Saving...
+                    <ArrowPathIcon className="animate-spin h-4 w-4 mr-2" />
+                    Saving...
                   </span>
                 ) : (
                   getSubmitButtonText()
@@ -801,35 +809,10 @@ const JournalEntryForm = ({ entry, onClose, onSuccess }) => {
               </button>
             )}
 
-            {entry?.status === 'DRAFT' && (
-              <button
-                type="button"
-                onClick={handleSubmitForApproval}
-                disabled={submitting || !localBalanced}
-                className="px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 disabled:opacity-50 flex items-center"
-              >
-                {submitting ? (
-                  <span className="flex items-center">
-                    <ArrowPathIcon className="animate-spin h-4 w-4 mr-2" /> Submitting...
-                  </span>
-                ) : (
-                  <>
-                    <ClockIcon className="h-4 w-4 mr-2" />
-                    Submit for Approval
-                  </>
-                )}
-              </button>
-            )}
-
             {entry?.status === 'PENDING' && (
               <div className="px-4 py-2 bg-yellow-50 text-yellow-700 rounded-md flex items-center">
-                <ClockIcon className="h-4 w-4 mr-2" /> Pending Approval
-              </div>
-            )}
-
-            {entry?.status === 'POSTED' && (
-              <div className="px-4 py-2 bg-green-50 text-green-700 rounded-md flex items-center">
-                <CheckCircleIcon className="h-4 w-4 mr-2" /> Posted
+                <ClockIcon className="h-4 w-4 mr-2" />
+                Pending Approval
               </div>
             )}
           </div>
@@ -853,11 +836,14 @@ const JournalEntryForm = ({ entry, onClose, onSuccess }) => {
               </button>
             </div>
 
+            {/* Type Filter Tabs */}
             <div className="flex space-x-2 mb-4 overflow-x-auto pb-2">
               <button
                 onClick={() => setSelectedType(null)}
                 className={`px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap ${
-                  selectedType === null ? 'bg-gray-800 text-white' : 'bg-gray-100 text-gray-800 hover:bg-gray-200'
+                  selectedType === null
+                    ? 'bg-gray-800 text-white'
+                    : 'bg-gray-100 text-gray-800 hover:bg-gray-200'
                 }`}
               >
                 All Types
@@ -875,6 +861,7 @@ const JournalEntryForm = ({ entry, onClose, onSuccess }) => {
               ))}
             </div>
 
+            {/* Search */}
             <div className="mb-4">
               <div className="relative">
                 <MagnifyingGlassIcon className="absolute left-3 top-2.5 h-5 w-5 text-gray-400" />
@@ -889,6 +876,7 @@ const JournalEntryForm = ({ entry, onClose, onSuccess }) => {
               </div>
             </div>
 
+            {/* Account List */}
             <div className="overflow-y-auto max-h-[50vh] border rounded-lg">
               {Object.entries(getFilteredAccounts())
                 .filter(([type]) => !selectedType || type === selectedType)
@@ -907,7 +895,9 @@ const JournalEntryForm = ({ entry, onClose, onSuccess }) => {
                       <span className={`ml-2 text-sm font-semibold ${getAccountTypeColor(type).split(' ')[0]}`}>
                         {type}
                       </span>
-                      <span className="ml-2 text-xs text-gray-500">({accList.length})</span>
+                      <span className="ml-2 text-xs text-gray-500">
+                        ({accList.length})
+                      </span>
                     </div>
                   </button>
 
@@ -921,8 +911,12 @@ const JournalEntryForm = ({ entry, onClose, onSuccess }) => {
                         >
                           <div className="flex items-center space-x-3">
                             {getAccountTypeIcon(acc.account_type)}
-                            <span className="font-mono text-sm text-gray-500 w-16">{acc.account_code}</span>
-                            <span className="text-sm font-medium">{acc.name}</span>
+                            <span className="font-mono text-sm text-gray-500 w-16">
+                              {acc.account_code}
+                            </span>
+                            <span className="text-sm font-medium">
+                              {acc.name}
+                            </span>
                             {acc.category && (
                               <span className={`text-xs px-2 py-0.5 rounded-full ${getAccountTypeColor(acc.account_type)}`}>
                                 {acc.category}
@@ -947,7 +941,10 @@ const JournalEntryForm = ({ entry, onClose, onSuccess }) => {
             </div>
 
             <div className="mt-4 flex justify-end">
-              <button onClick={closeAccountModal} className="px-4 py-2 border rounded-md hover:bg-gray-50">
+              <button
+                onClick={closeAccountModal}
+                className="px-4 py-2 border rounded-md hover:bg-gray-50"
+              >
                 Cancel
               </button>
             </div>
@@ -969,9 +966,7 @@ const JournalEntryForm = ({ entry, onClose, onSuccess }) => {
                   <p key={i} className="text-sm text-gray-700">{error}</p>
                 ))
               ) : (
-                <p className="text-sm text-gray-700">
-                  This transaction would exceed the available balance in one or more accounts.
-                </p>
+                <p className="text-sm text-gray-700">This transaction would exceed the available balance in one or more accounts.</p>
               )}
             </div>
             <button
