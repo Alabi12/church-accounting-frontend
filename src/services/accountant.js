@@ -2,121 +2,10 @@
 import api from './api';
 
 export const accountantService = {
-  // ==================== FINANCIAL STATEMENTS ====================
-  
-  getTrialBalance: async (asAt = null) => {
-    try {
-      const params = new URLSearchParams();
-      if (asAt) params.append('asAt', asAt);
-      const response = await api.get(`/accounting/trial-balance?${params.toString()}`);
-      return response.data;
-    } catch (error) {
-      console.error('Error fetching trial balance:', error);
-      throw error;
-    }
-  },
-
-  getIncomeStatement: async (startDate, endDate) => {
-    try {
-      const params = new URLSearchParams({
-        startDate,
-        endDate
-      });
-      const response = await api.get(`/accounting/income-statement?${params.toString()}`);
-      return response.data;
-    } catch (error) {
-      console.error('Error fetching income statement:', error);
-      throw error;
-    }
-  },
-
-  getBalanceSheet: async (asAt) => {
-    try {
-      const params = new URLSearchParams({ asAt });
-      const response = await api.get(`/accounting/balance-sheet?${params.toString()}`);
-      return response.data;
-    } catch (error) {
-      console.error('Error fetching balance sheet:', error);
-      throw error;
-    }
-  },
-
-  getReceiptPaymentAccount: async (startDate, endDate) => {
-    try {
-      const params = new URLSearchParams({
-        startDate,
-        endDate
-      });
-      const response = await api.get(`/accounting/receipt-payment?${params.toString()}`);
-      return response.data;
-    } catch (error) {
-      console.error('Error fetching receipt & payment account:', error);
-      throw error;
-    }
-  },
-
-  getCashFlowStatement: async (startDate, endDate) => {
-    try {
-      const params = new URLSearchParams({
-        startDate,
-        endDate
-      });
-      const response = await api.get(`/accounting/cash-flow?${params.toString()}`);
-      return response.data;
-    } catch (error) {
-      console.error('Error fetching cash flow statement:', error);
-      throw error;
-    }
-  },
-
-  // ==================== PAYROLL REPORTS ====================
-  
-  getPayrollSummary: async (startDate, endDate) => {
-    try {
-      const params = new URLSearchParams({
-        startDate,
-        endDate
-      });
-      const response = await api.get(`/accounting/payroll-summary?${params.toString()}`);
-      return response.data;
-    } catch (error) {
-      console.error('Error fetching payroll summary:', error);
-      return {
-        payroll_runs: [],
-        total_employees: 0,
-        total_gross: 0,
-        total_deductions: 0,
-        total_net: 0,
-        total_tax: 0
-      };
-    }
-  },
-
-  getPayrollTaxReport: async (startDate, endDate) => {
-    try {
-      const params = new URLSearchParams({
-        startDate,
-        endDate
-      });
-      const response = await api.get(`/accounting/payroll-tax-report?${params.toString()}`);
-      return response.data;
-    } catch (error) {
-      console.error('Error fetching payroll tax report:', error);
-      return {
-        total_paye: 0,
-        total_ssnit: 0,
-        total_provident_fund: 0,
-        withholding_tax: 0,
-        employee_tax_summary: []
-      };
-    }
-  },
-
   // ==================== DASHBOARD ====================
-  
-  getDashboardStats: async () => {
+  getDashboardStats: async (params = {}) => {
     try {
-      const response = await api.get('/accounting/dashboard-stats');
+      const response = await api.get('/accounting/dashboard-stats', { params });
       return response.data;
     } catch (error) {
       console.error('Error fetching dashboard stats:', error);
@@ -126,7 +15,14 @@ export const accountantService = {
         netIncome: 0,
         accountCounts: {},
         journalEntryStats: { posted: 0, draft: 0, pending: 0, void: 0 },
-        recentEntries: 0
+        recentEntries: 0,
+        incomeByCategory: [],
+        expenseByCategory: [],
+        cashBalance: 0,
+        bankBalance: 0,
+        assetBalance: 0,
+        liabilityBalance: 0,
+        equityBalance: 0,
       };
     }
   },
@@ -151,41 +47,10 @@ export const accountantService = {
     }
   },
 
-  getAccountBalances: async () => {
-    try {
-      const response = await api.get('/accounting/account-balances');
-      return response.data;
-    } catch (error) {
-      console.error('Error fetching account balances:', error);
-      return { ASSET: 0, LIABILITY: 0, EQUITY: 0, REVENUE: 0, EXPENSE: 0 };
-    }
-  },
-
   // ==================== ACCOUNTS ====================
-  
-  getAccounts: async (params = {}) => {
-    try {
-      const queryParams = new URLSearchParams();
-      if (params.type) queryParams.append('type', params.type);
-      if (params.search) queryParams.append('search', params.search);
-      if (params.isActive !== undefined) queryParams.append('isActive', params.isActive);
-      
-      const response = await api.get(`/accounting/accounts?${queryParams.toString()}`);
-      return response.data;
-    } catch (error) {
-      console.error('Error fetching accounts:', error);
-      throw error;
-    }
-  },
-
-  getAccount: async (id) => {
-    try {
-      const response = await api.get(`/accounting/accounts/${id}`);
-      return response.data;
-    } catch (error) {
-      console.error('Error fetching account:', error);
-      throw error;
-    }
+  seedChartOfAccounts: async () => {
+    const response = await api.post('/accounting/seed-chart-of-accounts');
+    return response.data;
   },
 
   createAccount: async (data) => {
@@ -208,6 +73,16 @@ export const accountantService = {
     }
   },
 
+  deleteAccount: async (id) => {
+    try {
+      const response = await api.delete(`/accounting/accounts/${id}`);
+      return response.data;
+    } catch (error) {
+      console.error('Error deleting account:', error);
+      throw error;
+    }
+  },
+
   toggleAccountStatus: async (id, isActive) => {
     try {
       const response = await api.put(`/accounting/accounts/${id}/status`, { isActive });
@@ -218,213 +93,413 @@ export const accountantService = {
     }
   },
 
-  // ==================== JOURNAL ENTRIES ====================
-  
-  getJournalEntries: async (params = {}) => {
+  getAccounts: async (params = {}) => {
+    const queryParams = new URLSearchParams();
+    if (params.page) queryParams.append('page', params.page);
+    if (params.perPage) queryParams.append('perPage', params.perPage);
+    if (params.type) queryParams.append('type', params.type);
+    if (params.search) queryParams.append('search', params.search);
+    if (params.isActive !== undefined) queryParams.append('isActive', params.isActive);
+
+    const response = await api.get(`/accounting/accounts?${queryParams.toString()}`);
+    return response.data;
+  },
+
+  getAccount: async (id) => {
+    const response = await api.get(`/accounting/accounts/${id}`);
+    return response.data;
+  },
+
+  getAccountBalances: async () => {
     try {
-      const queryParams = new URLSearchParams();
-      if (params.page) queryParams.append('page', params.page);
-      if (params.perPage) queryParams.append('perPage', params.perPage);
-      if (params.startDate) queryParams.append('start_date', params.startDate);
-      if (params.endDate) queryParams.append('end_date', params.endDate);
-      if (params.status) queryParams.append('status', params.status);
-      
-      const response = await api.get(`/accounting/journal_entries?${queryParams.toString()}`);
+      const response = await api.get('/accounting/account-balances');
       return response.data;
     } catch (error) {
-      console.error('Error fetching journal entries:', error);
-      throw error;
+      return { ASSET: 0, LIABILITY: 0, EQUITY: 0, REVENUE: 0, EXPENSE: 0 };
     }
+  },
+
+  getAlerts: async () => {
+    try {
+      const response = await api.get('/accounting/alerts');
+      return response.data;
+    } catch (error) {
+      return { alerts: [] };
+    }
+  },
+
+  // ==================== CHART OF ACCOUNTS ====================
+  getChartOfAccounts: async () => {
+    try {
+      const response = await api.get('/accounting/chart-of-accounts');
+      return response.data;
+    } catch (error) {
+      console.error('Error fetching chart of accounts:', error);
+      return {
+        chart_of_accounts: {
+          ASSET: [], LIABILITY: [], EQUITY: [], REVENUE: [], EXPENSE: [],
+        },
+        total_accounts: 0,
+        _fallback: true,
+      };
+    }
+  },
+
+  getChartOfAccountsGrouped: async () => {
+    try {
+      const response = await api.get('/accounting/chart-of-accounts');
+      return response.data;
+    } catch (error) {
+      return { chart_of_accounts: {}, total_accounts: 0, _fallback: true };
+    }
+  },
+
+  // Flat array of active accounts — used by the journal entry form dropdowns
+  getAccountsForJournal: async (params = {}) => {
+    try {
+      const response = await api.get('/accounting/accounts', {
+        params: { ...params, isActive: true },
+      });
+      const data = response.data;
+      if (Array.isArray(data)) return data;
+      return data.accounts || [];
+    } catch (error) {
+      console.error('Error fetching accounts for journal:', error);
+      return [];
+    }
+  },
+
+  // ==================== JOURNAL ENTRIES ====================
+  getJournalEntries: async (params = {}) => {
+    const queryParams = new URLSearchParams();
+    if (params.page) queryParams.append('page', params.page);
+    if (params.perPage) queryParams.append('perPage', params.perPage);
+    if (params.startDate) queryParams.append('start_date', params.startDate);
+    if (params.endDate) queryParams.append('end_date', params.endDate);
+    if (params.status) queryParams.append('status', params.status);
+    if (params.search) queryParams.append('search', params.search);
+
+    const response = await api.get(`/journal_entries?${queryParams.toString()}`);
+    return response.data;
   },
 
   getJournalEntry: async (id) => {
-    try {
-      const response = await api.get(`/accounting/journal_entries/${id}`);
-      return response.data;
-    } catch (error) {
-      console.error('Error fetching journal entry:', error);
-      throw error;
-    }
+    const response = await api.get(`/journal_entries/${id}`);
+    return response.data;
   },
 
   createJournalEntry: async (data) => {
-    try {
-      const response = await api.post('/accounting/journal_entries', data);
-      return response.data;
-    } catch (error) {
-      console.error('Error creating journal entry:', error);
-      throw error;
-    }
+    const payload = {
+      entry_date: data.entry_date,
+      description: data.description,
+      reference: data.reference || '',
+      notes: data.notes || '',
+      lines: (data.lines || []).map((line) => ({
+        account_id: line.account_id,
+        debit: parseFloat(line.debit) || 0,
+        credit: parseFloat(line.credit) || 0,
+        description: line.description || '',
+      })),
+      submit_for_approval: !!data.submit_for_approval,
+    };
+    const response = await api.post('/journal_entries', payload);
+    return response.data;
   },
 
   updateJournalEntry: async (id, data) => {
-    try {
-      const response = await api.put(`/accounting/journal_entries/${id}`, data);
-      return response.data;
-    } catch (error) {
-      console.error('Error updating journal entry:', error);
-      throw error;
-    }
+    const payload = {
+      entry_date: data.entry_date,
+      description: data.description,
+      reference: data.reference || '',
+      notes: data.notes || '',
+      lines: (data.lines || []).map((line) => ({
+        account_id: line.account_id,
+        debit: parseFloat(line.debit) || 0,
+        credit: parseFloat(line.credit) || 0,
+        description: line.description || '',
+      })),
+      // FIX #4: snake_case to match backend, and preserve explicit false
+      submit_for_approval: !!data.submit_for_approval,
+    };
+    const response = await api.put(`/journal_entries/${id}`, payload);
+    return response.data;
+  },
+
+  submitJournalEntry: async (id) => {
+    // FIX #2: dedicated submit action (DRAFT -> PENDING)
+    const response = await api.post(`/journal_entries/${id}/submit`);
+    return response.data;
   },
 
   postJournalEntry: async (id) => {
-    try {
-      const response = await api.post(`/accounting/journal_entries/${id}/post`);
-      return response.data;
-    } catch (error) {
-      console.error('Error posting journal entry:', error);
-      throw error;
-    }
+    const response = await api.post(`/journal_entries/${id}/post`);
+    return response.data;
   },
 
   voidJournalEntry: async (id, reason) => {
-    try {
-      const response = await api.post(`/accounting/journal_entries/${id}/void`, { reason });
-      return response.data;
-    } catch (error) {
-      console.error('Error voiding journal entry:', error);
-      throw error;
-    }
+    const response = await api.post(`/journal_entries/${id}/void`, { reason });
+    return response.data;
   },
 
   deleteJournalEntry: async (id) => {
-    try {
-      const response = await api.delete(`/accounting/journal_entries/${id}`);
-      return response.data;
-    } catch (error) {
-      console.error('Error deleting journal entry:', error);
-      throw error;
-    }
+    const response = await api.delete(`/journal_entries/${id}`);
+    return response.data;
   },
 
-  // ==================== LEDGER ====================
-  
+  // FIX #1: unified endpoint prefix (/journal_entries, not /accounting/journal-entries)
+  approveJournalEntry: async (id, comments = '') => {
+    const response = await api.post(`/journal_entries/${id}/approve`, { comments });
+    return response.data;
+  },
+
+  rejectJournalEntry: async (id, data = {}) => {
+    const response = await api.post(`/journal_entries/${id}/reject`, data);
+    return response.data;
+  },
+
+  // ==================== TAX ====================
+  getTaxReport: async (year, type = 'summary') => {
+    const response = await api.get('/accounting/tax-reports', { params: { year, type } });
+    return response.data;
+  },
+
+  exportTaxReport: async (year, type = 'summary', format = 'csv') => {
+    const response = await api.get('/accounting/tax-reports/export', {
+      params: { year, type, format },
+      responseType: 'blob',
+    });
+    return response;
+  },
+
+  // ==================== LEDGER / REPORTS ====================
   getLedger: async (accountId, startDate, endDate) => {
+    const params = new URLSearchParams({ accountId, startDate, endDate });
+    const response = await api.get(`/accounting/ledger?${params.toString()}`);
+    return response.data;
+  },
+
+  getTrialBalance: async (asAt = null) => {
+    const params = new URLSearchParams();
+    if (asAt) params.append('asAt', asAt);
+    const response = await api.get(`/accounting/trial-balance?${params.toString()}`);
+    return response.data;
+  },
+
+  getIncomeStatement: async (startDate, endDate) => {
+    const params = new URLSearchParams({ type: 'income', startDate, endDate });
+    const response = await api.get(`/accounting/financial-statements?${params.toString()}`);
+    return response.data;
+  },
+
+  getBalanceSheet: async (asAt) => {
+    const params = new URLSearchParams({ type: 'balance', endDate: asAt });
+    const response = await api.get(`/accounting/financial-statements?${params.toString()}`);
+    return response.data;
+  },
+
+  getReceiptPaymentAccount: async (startDate, endDate) => {
+    const params = new URLSearchParams({ type: 'receipt-payment', startDate, endDate });
+    const response = await api.get(`/accounting/financial-statements?${params.toString()}`);
+    return response.data;
+  },
+
+  getCashFlowStatement: async (startDate, endDate) => {
+    const params = new URLSearchParams({ type: 'cashflow', startDate, endDate });
+    const response = await api.get(`/accounting/financial-statements?${params.toString()}`);
+    return response.data;
+  },
+
+  getFinancialStatementsWithBudget: async (startDate, endDate) => {
+    const response = await api.get('/accounting/financial-statements-with-budget', {
+      params: { startDate, endDate },
+    });
+    return response.data;
+  },
+
+  getBudgetVariance: async (params = {}) => {
+    const response = await api.get('/treasurer/budget-variance', { params });
+    return response.data;
+  },
+
+  exportBudgetVariance: async (params = {}, format = 'csv') => {
+    const response = await api.get('/treasurer/budget-variance/export', {
+      params: { ...params, format },
+      responseType: 'blob',
+    });
+    return response;
+  },
+
+  exportIncomeStatement: async (startDate, endDate, format = 'csv') => {
+    const response = await api.get('/accounting/financial-statements/export', {
+      params: { type: 'income', startDate, endDate, format },
+      responseType: 'blob',
+    });
+    return response;
+  },
+
+  exportBalanceSheet: async (asAt, format = 'csv') => {
+    const response = await api.get('/accounting/export/balance-sheet', {
+      params: { asAt, format },
+      responseType: 'blob',
+    });
+    return response;
+  },
+
+  exportTrialBalance: async (asAt, format = 'csv') => {
+    const response = await api.get('/accounting/export/trial-balance', {
+      params: { asAt, format },
+      responseType: 'blob',
+    });
+    return response;
+  },
+
+  exportReceiptPayment: async (startDate, endDate, format = 'csv') => {
+    const response = await api.get('/accounting/financial-statements/export', {
+      params: { type: 'receipt-payment', startDate, endDate, format },
+      responseType: 'blob',
+    });
+    return response;
+  },
+
+  exportCashFlow: async (startDate, endDate, format = 'csv') => {
+    const response = await api.get('/accounting/financial-statements/export', {
+      params: { type: 'cashflow', startDate, endDate, format },
+      responseType: 'blob',
+    });
+    return response;
+  },
+
+  // ==================== RECONCILIATION ====================
+  getReconciliationAccounts: async (params = {}) => {
+    const response = await api.get('/accounting/reconciliation/accounts', { params });
+    return response.data;
+  },
+
+  getReconciliationData: async (params = {}) => {
+    const response = await api.get('/accounting/reconciliation/data', { params });
+    return response.data;
+  },
+
+  reconcileTransaction: async (transactionId, data = {}) => {
+    const response = await api.post(
+      `/accounting/reconciliation/transaction/${transactionId}/reconcile`,
+      data
+    );
+    return response.data;
+  },
+
+  unreconcileTransaction: async (transactionId, data = {}) => {
+    const response = await api.post(
+      `/accounting/reconciliation/transaction/${transactionId}/unreconcile`,
+      data
+    );
+    return response.data;
+  },
+
+  bulkReconcile: async (data = {}) => {
+    const response = await api.post('/accounting/reconciliation/bulk-reconcile', data);
+    return response.data;
+  },
+
+  createReconciliationAdjustment: async (data = {}) => {
+    const response = await api.post('/accounting/reconciliation/adjustment', data);
+    return response.data;
+  },
+
+  deleteReconciliationAdjustment: async (adjustmentId) => {
+    const response = await api.delete(
+      `/accounting/reconciliation/adjustment/${adjustmentId}`
+    );
+    return response.data;
+  },
+
+  completeReconciliation: async (data = {}) => {
+    const response = await api.post('/accounting/reconciliation/complete', data);
+    return response.data;
+  },
+
+  getReconciliationHistory: async (params = {}) => {
     try {
-      const params = new URLSearchParams({
-        accountId,
-        startDate,
-        endDate
-      });
-      const response = await api.get(`/accounting/ledger?${params.toString()}`);
+      const response = await api.get('/accounting/reconciliation/history', { params });
       return response.data;
     } catch (error) {
-      console.error('Error fetching ledger:', error);
-      throw error;
+      return { history: [] };
     }
   },
 
-  // ==================== EXPORT ====================
-  
-  exportToCSV: (data, filename) => {
+  unlockReconciliation: async (data = {}) => {
+    const response = await api.post('/accounting/reconciliation/unlock', data);
+    return response.data;
+  },
+
+  // ==================== UTILITIES ====================
+  getAccountTypes: () => [
+    { id: 'ASSET', name: 'Asset' },
+    { id: 'LIABILITY', name: 'Liability' },
+    { id: 'EQUITY', name: 'Equity' },
+    { id: 'REVENUE', name: 'Revenue' },
+    { id: 'EXPENSE', name: 'Expense' },
+  ],
+
+  getCategoryBreakdown: async (period = 'month') => {
     try {
-      let csvContent = '';
-      
-      if (Array.isArray(data)) {
-        const headers = Object.keys(data[0] || {});
-        csvContent += headers.join(',') + '\n';
-        
-        data.forEach(row => {
-          const values = headers.map(header => {
-            const value = row[header];
-            return typeof value === 'string' && value.includes(',') ? `"${value}"` : value;
-          });
-          csvContent += values.join(',') + '\n';
-        });
-      } else if (data && typeof data === 'object') {
-        csvContent = JSON.stringify(data, null, 2);
-      }
-      
-      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-      const link = document.createElement('a');
-      const url = URL.createObjectURL(blob);
-      link.setAttribute('href', url);
-      link.setAttribute('download', filename);
-      link.style.visibility = 'hidden';
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      URL.revokeObjectURL(url);
-      
-      return true;
+      const response = await api.get('/accounting/treasurer/category-breakdown', {
+        params: { period },
+      });
+      return response.data;
     } catch (error) {
-      console.error('Error exporting to CSV:', error);
-      return false;
+      return [];
     }
-  },
-
-  // ==================== UTILITY ====================
-  
-  getAccountTypes: () => {
-    return [
-      { id: 'ASSET', name: 'Asset' },
-      { id: 'LIABILITY', name: 'Liability' },
-      { id: 'EQUITY', name: 'Equity' },
-      { id: 'REVENUE', name: 'Revenue' },
-      { id: 'EXPENSE', name: 'Expense' },
-    ];
   },
 
   getFiscalYears: (startYear = 2020, endYear = new Date().getFullYear() + 1) => {
     const years = [];
-    for (let year = startYear; year <= endYear; year++) {
-      years.push(year);
-    }
+    for (let year = startYear; year <= endYear; year++) years.push(year);
     return years;
   },
 
   formatCurrency: (amount) => {
     return new Intl.NumberFormat('en-US', {
       minimumFractionDigits: 2,
-      maximumFractionDigits: 2
+      maximumFractionDigits: 2,
     }).format(amount || 0);
   },
 
   formatDate: (dateString) => {
     if (!dateString) return '-';
-    const date = new Date(dateString);
-    return date.toLocaleDateString('en-US', {
+    return new Date(dateString).toLocaleDateString('en-US', {
       year: 'numeric',
       month: 'short',
-      day: 'numeric'
+      day: 'numeric',
     });
   },
 
   validateJournalEntry: (entry) => {
     const errors = [];
-    
     if (!entry.date) errors.push('Date is required');
     if (!entry.description) errors.push('Description is required');
-    
-    if (!entry.lines || entry.lines.length === 0) {
+    if (!entry.entries || entry.entries.length === 0) {
       errors.push('At least one journal line is required');
     } else {
       let totalDebit = 0;
       let totalCredit = 0;
-      
-      entry.lines.forEach((line, index) => {
-        if (!line.account_id) errors.push(`Line ${index + 1}: Account is required`);
-        
+      entry.entries.forEach((line, index) => {
+        if (!line.accountId) errors.push(`Line ${index + 1}: Account is required`);
         const debit = parseFloat(line.debit) || 0;
         const credit = parseFloat(line.credit) || 0;
-        
-        if (debit > 0 && credit > 0) errors.push(`Line ${index + 1}: Cannot have both debit and credit`);
-        if (debit === 0 && credit === 0) errors.push(`Line ${index + 1}: Must have either debit or credit amount`);
-        
+        if (debit > 0 && credit > 0)
+          errors.push(`Line ${index + 1}: Cannot have both debit and credit`);
+        if (debit === 0 && credit === 0)
+          errors.push(`Line ${index + 1}: Must have either debit or credit amount`);
         totalDebit += debit;
         totalCredit += credit;
       });
-      
       if (Math.abs(totalDebit - totalCredit) > 0.01) {
         errors.push('Journal entry does not balance: Debits must equal Credits');
       }
     }
-    
-    return {
-      isValid: errors.length === 0,
-      errors
-    };
-  }
+    return { isValid: errors.length === 0, errors };
+  },
 };
 
 export default accountantService;

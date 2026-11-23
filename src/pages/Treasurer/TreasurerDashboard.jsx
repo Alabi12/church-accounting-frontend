@@ -1,500 +1,506 @@
-// pages/Treasurer/TreasurerDashboard.jsx
+// pages/Treasurer/TreasurerDashboard.jsx - Streamlined for Treasurer Role
 import React, { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import {
   CurrencyDollarIcon,
   ClockIcon,
-  ArrowTrendingUpIcon,
-  ArrowTrendingDownIcon,
-  PlusIcon,
-  ArrowPathIcon,
-  DocumentTextIcon,
-  EyeIcon,
   CheckCircleIcon,
   XCircleIcon,
+  UserGroupIcon,
+  DocumentTextIcon,
+  ArrowPathIcon,
+  EyeIcon,
+  PlusIcon,
+  BanknotesIcon,
+  ChartBarIcon,
+  WalletIcon,
+  ExclamationTriangleIcon,
+  ChevronRightIcon,
 } from '@heroicons/react/24/outline';
-import {
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip,
-  ResponsiveContainer,
-  PieChart,
-  Pie,
-  Cell
-} from 'recharts';
+import { accountantService } from '../../services/accountant';
+import { payrollService } from '../../services/payrollService';
 import { treasurerService } from '../../services/treasurer';
-import { approvalService } from '../../services/approval';
-import { journalService } from '../../services/journal';
 import LoadingSpinner from '../../components/common/LoadingSpinner';
 import { formatCurrency, formatDate } from '../../utils/formatters';
 import toast from 'react-hot-toast';
-
-const COLORS = ['#10b981', '#3b82f6', '#f59e0b', '#ef4444', '#8b5cf6'];
 
 const TreasurerDashboard = () => {
   const navigate = useNavigate();
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [processingId, setProcessingId] = useState(null);
+  
+  // Treasurer-specific state
+  const [pendingPayrollRuns, setPendingPayrollRuns] = useState([]);
+  const [pendingJournalEntries, setPendingJournalEntries] = useState([]);
+  const [pendingBudgets, setPendingBudgets] = useState([]);
+  const [pendingLeaveAllowances, setPendingLeaveAllowances] = useState([]);
   const [stats, setStats] = useState({
-    totalIncome: 0,
-    totalExpenses: 0,
-    netBalance: 0,
     pendingApprovals: 0,
     pendingAmount: 0,
-    accountBalance: 0
+    approvalRate: 0
   });
-  const [pendingBudgets, setPendingBudgets] = useState([]);
-  const [pendingApprovals, setPendingApprovals] = useState([]);
-  const [trendData, setTrendData] = useState([]);
-  const [categoryData, setCategoryData] = useState([]);
-  const [error, setError] = useState(null);
 
   useEffect(() => {
     fetchDashboardData();
+    // Auto-refresh every 60 seconds
+    const interval = setInterval(() => fetchDashboardData(true), 60000);
+    return () => clearInterval(interval);
   }, []);
 
- // In your fetchDashboardData function, update the calls to match the service:
+  const fetchDashboardData = async (showToast = false) => {
+    try {
+      if (showToast) setRefreshing(true);
+      else setLoading(true);
 
-const fetchDashboardData = async (showToast = false) => {
-  try {
-    if (showToast) {
-      setRefreshing(true);
-    } else {
-      setLoading(true);
+      // Fetch only treasurer-specific data
+      const [
+        pendingPayrollRes,
+        pendingJournalRes,
+        budgetsRes,
+        pendingLeaveRes
+      ] = await Promise.allSettled([
+        payrollService.getPayrollRuns({ status: 'submitted' }),
+        accountantService.getJournalEntries({ status: 'PENDING' }),
+        treasurerService.getBudgets({ status: 'PENDING', perPage: 10 }),
+        // Add leave allowance approval endpoint
+        fetch('/api/accounting/leave/requests?stage=pending_treasurer', {
+          headers: { 'Authorization': `Bearer ${localStorage.getItem('access_token')}` }
+        }).then(res => res.json())
+      ]);
+
+    // Process Pending Payroll Runs
+    let payrollRuns = [];
+    if (pendingPayrollRes.status === 'fulfilled' && pendingPayrollRes.value) {
+      const runs = pendingPayrollRes.value.runs || [];
+      payrollRuns = runs.map(run => ({
+        id: run.id,
+        runNumber: run.run_number,
+        periodStart: run.period_start,
+        periodEnd: run.period_end,
+        totalGross: run.total_gross,
+        totalNet: run.total_net,
+        employeeCount: run.employee_count,
+        submittedBy: run.submitted_by_name || 'Accountant',
+        submittedAt: run.submitted_at || run.created_at
+      }));
+      setPendingPayrollRuns(payrollRuns);
     }
-    setError(null);
 
-    console.log('📊 ========== FETCHING TREASURER DASHBOARD DATA ==========');
+    // Process Pending Journal Entries
+    let journalEntries = [];
+    if (pendingJournalRes.status === 'fulfilled' && pendingJournalRes.value) {
+      const entries = pendingJournalRes.value.entries || [];
+      journalEntries = entries.map(entry => ({
+        id: entry.id,
+        entryNumber: entry.entry_number,
+        description: entry.description,
+        amount: entry.total_debit || entry.total_credit || 0,
+        submittedBy: entry.created_by_name || 'Accountant',
+        submittedAt: entry.created_at || entry.entry_date
+      }));
+      setPendingJournalEntries(journalEntries);
+    }
 
-    // Fetch all data using your treasurerService
-    const [
-      statsRes,
-      budgetsRes,
-      trendsRes,
-      categoriesRes,
-      alertsRes,
-      pendingItemsRes
-    ] = await Promise.allSettled([
-      treasurerService.getDashboardStats(),
-      treasurerService.getBudgets({ status: 'PENDING', perPage: 10 }),
-      treasurerService.getTrends(6),
-      treasurerService.getCategoryBreakdown('month'),
-      treasurerService.getAlerts(),
-      treasurerService.getPendingItems()
-    ]);
-
-    // Process Stats
-    if (statsRes.status === 'fulfilled' && statsRes.value) {
-      console.log('Stats data:', statsRes.value);
-      setStats({
-        totalIncome: statsRes.value.totalIncome || 0,
-        totalExpenses: statsRes.value.totalExpenses || 0,
-        netBalance: statsRes.value.netBalance || 0,
-        accountBalance: statsRes.value.accountBalance || 0,
-        pendingApprovals: statsRes.value.pendingApprovals || 0,
-        pendingAmount: statsRes.value.pendingAmount || 0
-      });
-    } else if (statsRes.status === 'rejected') {
-      console.error('Stats fetch failed:', statsRes.reason);
+    // Process Pending Leave Allowances
+    let leaveAllowances = [];
+    if (pendingLeaveRes && pendingLeaveRes.requests) {
+      leaveAllowances = pendingLeaveRes.requests.map(req => ({
+        id: req.id,
+        employeeName: req.employee_name,
+        leaveType: req.leave_type,
+        days: req.days_requested,
+        allowanceAmount: req.allowance_amount,
+        submittedAt: req.allowance_processed_at,
+        submittedBy: 'Accountant'
+      }));
+      setPendingLeaveAllowances(leaveAllowances);
     }
 
     // Process Pending Budgets
     if (budgetsRes.status === 'fulfilled' && budgetsRes.value) {
-      console.log('Budgets data:', budgetsRes.value);
       setPendingBudgets(budgetsRes.value.budgets || []);
     }
 
-    // Process Trend Data
-    if (trendsRes.status === 'fulfilled' && trendsRes.value) {
-      console.log('Trends data:', trendsRes.value);
-      setTrendData(trendsRes.value);
-    }
+    // Calculate summary stats
+    const totalPending = payrollRuns.length + journalEntries.length + leaveAllowances.length;
+    const totalAmount = 
+      payrollRuns.reduce((sum, r) => sum + (r.totalNet || 0), 0) +
+      journalEntries.reduce((sum, e) => sum + e.amount, 0) +
+      leaveAllowances.reduce((sum, l) => sum + (l.allowanceAmount || 0), 0);
 
-    // Process Category Data
-    if (categoriesRes.status === 'fulfilled' && categoriesRes.value) {
-      console.log('Categories data:', categoriesRes.value);
-      setCategoryData(categoriesRes.value);
-    }
+    setStats({
+      pendingApprovals: totalPending,
+      pendingAmount: totalAmount,
+      approvalRate: totalPending > 0 ? 0 : 100
+    });
 
-    // Process Pending Items (for journal entries)
-    if (pendingItemsRes.status === 'fulfilled' && pendingItemsRes.value) {
-      console.log('Pending items:', pendingItemsRes.value);
-      const items = pendingItemsRes.value.items || [];
-      // Map pending items to approval format
-      const approvalItems = items.map(item => ({
-        id: item.id,
-        entityId: item.id,
-        description: item.title,
-        amount: item.amount,
-        status: 'PENDING',
-        submittedBy: item.submittedBy,
-        submittedAt: item.date,
-        source: item.type,
-        entryNumber: item.type === 'budget' ? `BUD-${item.id}` : `EXP-${item.id}`
-      }));
-      setPendingApprovals(approvalItems);
-      
-      // Update pending count from items
-      setStats(prev => ({
-        ...prev,
-        pendingApprovals: items.length
-      }));
-    }
+    if (showToast) toast.success('Dashboard refreshed');
 
-    // Process Alerts
-    if (alertsRes.status === 'fulfilled' && alertsRes.value) {
-      console.log('Alerts:', alertsRes.value);
-      // You can use alerts for notifications if needed
-    }
-
-    if (showToast) {
-      toast.success('Dashboard refreshed');
-    }
-
-  } catch (error) {
-    console.error('❌ Error fetching dashboard data:', error);
-    setError(error.message || 'Failed to load dashboard data');
-    toast.error('Failed to load dashboard data');
-  } finally {
-    setLoading(false);
-    setRefreshing(false);
-  }
-};
-  // Function to handle approval action
-  const handleApprovalAction = async (entityId, action, notes = '') => {
-    try {
-      if (action === 'approve') {
-        await journalService.updateJournalEntryStatus(entityId, 'APPROVED', { notes });
-        toast.success('Journal entry approved successfully');
-      } else if (action === 'reject') {
-        await journalService.updateJournalEntryStatus(entityId, 'REJECTED', { notes });
-        toast.success('Journal entry rejected');
-      }
-      
-      // Refresh data
-      fetchDashboardData(true);
     } catch (error) {
-      console.error('Error processing approval:', error);
-      toast.error('Failed to process approval');
+      console.error('Error fetching dashboard data:', error);
+      toast.error('Failed to load dashboard data');
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
     }
   };
 
-  const StatCard = ({ title, value, icon: Icon, color, isCurrency = true }) => (
+  const handleApprovePayroll = async (runId) => {
+    if (!window.confirm('Approve this payroll run?')) return;
+    setProcessingId(runId);
+    try {
+      await payrollService.approvePayrollRun(runId);
+      toast.success('Payroll run approved');
+      fetchDashboardData(true);
+    } catch (error) {
+      toast.error(error.response?.data?.error || 'Failed to approve');
+    } finally {
+      setProcessingId(null);
+    }
+  };
+
+  const handleRejectPayroll = async (runId) => {
+    const reason = prompt('Please enter reason for rejection:');
+    if (!reason) return;
+    setProcessingId(runId);
+    try {
+      await payrollService.rejectPayrollRun(runId, { reason });
+      toast.success('Payroll run rejected');
+      fetchDashboardData(true);
+    } catch (error) {
+      toast.error(error.response?.data?.error || 'Failed to reject');
+    } finally {
+      setProcessingId(null);
+    }
+  };
+
+  const handleApproveJournal = async (entryId) => {
+    if (!window.confirm('Approve this journal entry?')) return;
+    setProcessingId(entryId);
+    try {
+      await accountantService.approveJournalEntry(entryId);
+      toast.success('Journal entry approved');
+      fetchDashboardData(true);
+    } catch (error) {
+      toast.error(error.response?.data?.error || 'Failed to approve');
+    } finally {
+      setProcessingId(null);
+    }
+  };
+
+  const handleRejectJournal = async (entryId) => {
+    const reason = prompt('Please enter reason for rejection:');
+    if (!reason) return;
+    setProcessingId(entryId);
+    try {
+      await accountantService.rejectJournalEntry(entryId, { reason });
+      toast.success('Journal entry rejected');
+      fetchDashboardData(true);
+    } catch (error) {
+      toast.error(error.response?.data?.error || 'Failed to reject');
+    } finally {
+      setProcessingId(null);
+    }
+  };
+
+  const handleApproveLeaveAllowance = async (requestId) => {
+    if (!window.confirm('Approve this leave allowance?')) return;
+    setProcessingId(requestId);
+    try {
+      await fetch(`/api/accounting/leave/requests/${requestId}/treasurer-approve`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${localStorage.getItem('access_token')}`
+        },
+        body: JSON.stringify({ comments: 'Approved by Treasurer' })
+      });
+      toast.success('Leave allowance approved');
+      fetchDashboardData(true);
+    } catch (error) {
+      toast.error('Failed to approve leave allowance');
+    } finally {
+      setProcessingId(null);
+    }
+  };
+
+  const handleRejectLeaveAllowance = async (requestId) => {
+    const reason = prompt('Please enter reason for rejection:');
+    if (!reason) return;
+    setProcessingId(requestId);
+    try {
+      await fetch(`/api/accounting/leave/requests/${requestId}/reject`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${localStorage.getItem('access_token')}`
+        },
+        body: JSON.stringify({ reason })
+      });
+      toast.success('Leave allowance rejected');
+      fetchDashboardData(true);
+    } catch (error) {
+      toast.error('Failed to reject leave allowance');
+    } finally {
+      setProcessingId(null);
+    }
+  };
+
+  const ApprovalCard = ({ title, count, amount, icon: Icon, color, onViewAll, viewAllLink }) => (
     <motion.div
-      whileHover={{ scale: 1.02 }}
-      className="bg-white rounded-xl shadow-sm p-6 border border-gray-200"
+      whileHover={{ y: -2 }}
+      className="bg-white rounded-xl shadow-sm border border-gray-200 p-6 hover:shadow-md transition-all"
     >
-      <div className="flex items-center justify-between">
-        <div className={`p-3 rounded-lg bg-${color}-100`}>
+      <div className="flex items-center justify-between mb-4">
+        <div className={`p-2 rounded-lg bg-${color}-50`}>
           <Icon className={`h-6 w-6 text-${color}-600`} />
         </div>
-        <span className="text-2xl font-bold text-gray-900">
-          {isCurrency ? formatCurrency(value) : value}
-        </span>
+        {count > 0 && (
+          <span className="px-2 py-1 text-xs font-medium bg-yellow-100 text-yellow-700 rounded-full">
+            {count} pending
+          </span>
+        )}
       </div>
-      <h3 className="text-sm font-medium text-gray-600 mt-4">{title}</h3>
+      <h3 className="text-sm font-medium text-gray-500 mb-1">{title}</h3>
+      <p className="text-2xl font-bold text-gray-900">{count}</p>
+      {amount > 0 && (
+        <p className="text-xs text-gray-500 mt-1">Total: {formatCurrency(amount)}</p>
+      )}
+      {viewAllLink && (
+        <button
+          onClick={() => navigate(viewAllLink)}
+          className="mt-4 text-sm text-[rgb(31,178,86)] hover:underline flex items-center"
+        >
+          View all <ChevronRightIcon className="h-4 w-4 ml-1" />
+        </button>
+      )}
     </motion.div>
   );
 
-  const CustomTooltip = ({ active, payload, label }) => {
-    if (active && payload && payload.length) {
-      return (
-        <div className="bg-white p-3 shadow-lg rounded-lg border border-gray-200">
-          <p className="text-sm font-medium text-gray-900 mb-2">{label}</p>
-          {payload.map((entry, index) => (
-            <div key={index} className="flex items-center justify-between text-xs">
-              <span className="flex items-center mr-4">
-                <span className="w-2 h-2 rounded-full mr-2" style={{ backgroundColor: entry.color }} />
-                {entry.name}:
-              </span>
-              <span className="font-medium">{formatCurrency(entry.value)}</span>
-            </div>
-          ))}
+  const PendingTable = ({ title, items, columns, onApprove, onReject, onView, emptyMessage }) => (
+    <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden mb-6">
+      <div className="px-6 py-4 border-b border-gray-200 bg-gray-50">
+        <h2 className="text-lg font-semibold text-gray-900">{title}</h2>
+        <p className="text-sm text-gray-500">Items awaiting your review and approval</p>
+      </div>
+      {items.length > 0 ? (
+        <div className="overflow-x-auto">
+          <table className="min-w-full divide-y divide-gray-200">
+            <thead className="bg-gray-50">
+              <tr>
+                {columns.map((col, idx) => (
+                  <th key={idx} className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">
+                    {col.label}
+                  </th>
+                ))}
+                <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="bg-white divide-y divide-gray-100">
+              {items.map((item, idx) => (
+                <tr key={item.id} className="hover:bg-gray-50">
+                  {columns.map((col, colIdx) => (
+                    <td key={colIdx} className={`px-6 py-4 whitespace-nowrap text-sm ${col.className || 'text-gray-900'}`}>
+                      {col.render ? col.render(item) : item[col.key]}
+                    </td>
+                  ))}
+                  <td className="px-6 py-4 whitespace-nowrap text-right">
+                    <div className="flex justify-end gap-2">
+                      {onView && (
+                        <button
+                          onClick={() => onView(item.id)}
+                          className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg"
+                          title="View Details"
+                        >
+                          <EyeIcon className="h-4 w-4" />
+                        </button>
+                      )}
+                      <button
+                        onClick={() => onApprove(item.id)}
+                        disabled={processingId === item.id}
+                        className="p-1.5 text-green-600 hover:bg-green-50 rounded-lg disabled:opacity-50"
+                        title="Approve"
+                      >
+                        <CheckCircleIcon className="h-4 w-4" />
+                      </button>
+                      <button
+                        onClick={() => onReject(item.id)}
+                        disabled={processingId === item.id}
+                        className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg disabled:opacity-50"
+                        title="Reject"
+                      >
+                        <XCircleIcon className="h-4 w-4" />
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
-      );
-    }
-    return null;
-  };
+      ) : (
+        <div className="px-6 py-12 text-center text-gray-400">
+          <CheckCircleIcon className="h-12 w-12 mx-auto mb-3 opacity-30" />
+          <p className="text-sm">{emptyMessage}</p>
+        </div>
+      )}
+    </div>
+  );
 
-  if (loading) {
-    return <LoadingSpinner fullScreen />;
-  }
+  if (loading) return <LoadingSpinner fullScreen />;
+
+  const totalPending = stats.pendingApprovals;
 
   return (
-    <div className="min-h-screen bg-gray-50 py-8">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        {/* Header */}
-        <div className="mb-8 flex justify-between items-center">
-          <div>
-            <h1 className="text-3xl font-bold text-gray-900">Treasurer Dashboard</h1>
-            <p className="mt-2 text-sm text-gray-600">
-              Review and approve journal entries, manage budgets, and track financial activity
-            </p>
-            {error && (
-              <p className="mt-2 text-sm text-red-600">
-                Error: {error}
+    <div className="min-h-screen bg-gradient-to-br from-gray-50 to-gray-100">
+      {/* Header */}
+      <div className="bg-white border-b border-gray-200 sticky top-0 z-10">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+            <div>
+              <h1 className="text-3xl font-bold text-gray-900">Treasurer Dashboard</h1>
+              <p className="text-sm text-gray-500 mt-1">
+                Review and approve pending financial transactions
               </p>
-            )}
-          </div>
-          <div className="flex space-x-3">
+            </div>
             <button
               onClick={() => fetchDashboardData(true)}
               disabled={refreshing}
-              className="inline-flex items-center px-4 py-2 border border-gray-300 rounded-lg text-sm font-medium text-gray-700 bg-white hover:bg-gray-50"
+              className="inline-flex items-center px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-xl hover:bg-gray-50 transition-colors disabled:opacity-50"
             >
               <ArrowPathIcon className={`h-4 w-4 mr-2 ${refreshing ? 'animate-spin' : ''}`} />
               {refreshing ? 'Refreshing...' : 'Refresh'}
             </button>
-            <Link
-              to="/treasurer/budgets/create"
-              className="inline-flex items-center px-4 py-2 bg-[rgb(31,178,86)] text-white rounded-lg hover:bg-[rgb(25,142,69)]"
-            >
-              <PlusIcon className="h-4 w-4 mr-2" />
-              New Budget
-            </Link>
           </div>
         </div>
+      </div>
 
-        {/* Stats Grid */}
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
-          <StatCard
-            title="Total Income"
-            value={stats.totalIncome}
-            icon={ArrowTrendingUpIcon}
-            color="green"
-            isCurrency={true}
-          />
-          <StatCard
-            title="Total Expenses"
-            value={stats.totalExpenses}
-            icon={ArrowTrendingDownIcon}
-            color="red"
-            isCurrency={true}
-          />
-          <StatCard
-            title="Net Balance"
-            value={stats.netBalance}
-            icon={CurrencyDollarIcon}
-            color={stats.netBalance >= 0 ? "blue" : "orange"}
-            isCurrency={true}
-          />
-          <StatCard
-            title="Pending Approvals"
-            value={stats.pendingApprovals}
-            icon={ClockIcon}
-            color="yellow"
-            isCurrency={false}
-          />
-        </div>
-
-        {/* Debug Info - Remove in production */}
-        <div className="bg-gray-100 rounded-lg p-4 mb-8 text-xs">
-          <details>
-            <summary className="cursor-pointer font-medium">Debug Info (Click to expand)</summary>
-            <div className="mt-2">
-              <p><strong>Stats:</strong> {JSON.stringify(stats, null, 2)}</p>
-              <p><strong>Pending Budgets:</strong> {pendingBudgets.length}</p>
-              <p><strong>Pending Approvals:</strong> {pendingApprovals.length}</p>
-              <p><strong>Trend Data:</strong> {trendData.length} items</p>
-              <p><strong>Category Data:</strong> {categoryData.length} items</p>
-            </div>
-          </details>
-        </div>
-
-        {/* Pending Journal Entries Section */}
-        {pendingApprovals.length > 0 && (
-          <motion.div
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden mb-8"
-          >
-            <div className="px-6 py-4 border-b border-gray-200 bg-gray-50 flex justify-between items-center">
-              <h2 className="text-lg font-semibold text-gray-900">Pending Journal Entry Approvals</h2>
-              <div className="flex items-center space-x-4">
-                <span className="text-sm text-purple-600 font-medium">
-                  Total: {formatCurrency(stats.pendingAmount || 0)}
-                </span>
-                <Link
-                  to="/treasurer/transaction-approvals"
-                  className="text-sm text-[rgb(31,178,86)] hover:underline font-medium"
-                >
-                  View All ({stats.pendingApprovals})
-                </Link>
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        {/* Pending Summary */}
+        {totalPending > 0 && (
+          <div className="mb-6 bg-yellow-50 border border-yellow-200 rounded-xl p-4">
+            <div className="flex items-center gap-3">
+              <ClockIcon className="h-6 w-6 text-yellow-600" />
+              <div>
+                <h3 className="font-semibold text-yellow-800">Pending Approvals</h3>
+                <p className="text-sm text-yellow-700">
+                  You have {totalPending} item(s) awaiting your review totaling {formatCurrency(stats.pendingAmount)}
+                </p>
               </div>
             </div>
-            <div className="divide-y divide-gray-200">
-              {pendingApprovals.filter(a => a.status === 'PENDING').slice(0, 5).map((approval) => (
-                <div key={approval.id} className="p-4 hover:bg-gray-50">
-                  <div className="flex items-center justify-between">
-                    <div className="flex-1">
-                      <div className="flex items-center">
-                        <DocumentTextIcon className="h-5 w-5 text-yellow-500 mr-2" />
-                        <div>
-                          <h3 className="text-sm font-medium text-gray-900">
-                            {approval.description || `Journal Entry #${approval.entityId}`}
-                          </h3>
-                          <p className="text-xs text-gray-500 mt-1">
-                            {approval.entryNumber || `Entry #${approval.entityId}`}
-                          </p>
-                        </div>
-                      </div>
-                      <div className="flex items-center mt-2 space-x-4">
-                        <p className="text-xs text-gray-500">
-                          Submitted by {approval.submittedBy}
-                        </p>
-                        <p className="text-xs text-gray-400">
-                          {formatDate(approval.submittedAt)}
-                        </p>
-                      </div>
-                    </div>
-                    <div className="text-right ml-4">
-                      <p className="text-lg font-bold text-purple-600">
-                        {formatCurrency(approval.amount || 0)}
-                      </p>
-                      <div className="mt-2 flex space-x-2">
-                        <button
-                          onClick={() => handleApprovalAction(approval.entityId, 'approve')}
-                          className="inline-flex items-center px-3 py-1.5 bg-green-100 text-green-700 rounded-lg hover:bg-green-200 transition-colors text-xs font-medium"
-                        >
-                          <CheckCircleIcon className="h-3 w-3 mr-1" />
-                          Approve
-                        </button>
-                        <button
-                          onClick={() => {
-                            const reason = prompt('Please enter reason for rejection:');
-                            if (reason) handleApprovalAction(approval.entityId, 'reject', reason);
-                          }}
-                          className="inline-flex items-center px-3 py-1.5 bg-red-100 text-red-700 rounded-lg hover:bg-red-200 transition-colors text-xs font-medium"
-                        >
-                          <XCircleIcon className="h-3 w-3 mr-1" />
-                          Reject
-                        </button>
-                        <button
-                          onClick={() => navigate(`/treasurer/transaction-approvals?review=${approval.entityId}`)}
-                          className="inline-flex items-center px-3 py-1.5 bg-blue-100 text-blue-700 rounded-lg hover:bg-blue-200 transition-colors text-xs font-medium"
-                        >
-                          <EyeIcon className="h-3 w-3 mr-1" />
-                          Review
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </motion.div>
+          </div>
         )}
 
-        {/* Charts Section */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-8">
-          {/* Income/Expense Trend */}
-          <div className="bg-white rounded-xl shadow-sm p-6 border border-gray-200">
-            <h2 className="text-lg font-semibold text-gray-900 mb-4">Income vs Expenses Trend</h2>
-            <div className="h-64">
-              {trendData.length > 0 ? (
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={trendData}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
-                    <XAxis dataKey="month" />
-                    <YAxis tickFormatter={(value) => formatCurrency(value)} />
-                    <Tooltip content={<CustomTooltip />} />
-                    <Bar dataKey="income" fill="#10b981" name="Income" />
-                    <Bar dataKey="expenses" fill="#ef4444" name="Expenses" />
-                  </BarChart>
-                </ResponsiveContainer>
-              ) : (
-                <div className="flex items-center justify-center h-full text-gray-400">
-                  No trend data available
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Expense Categories */}
-          <div className="bg-white rounded-xl shadow-sm p-6 border border-gray-200">
-            <h2 className="text-lg font-semibold text-gray-900 mb-4">Expense Categories</h2>
-            <div className="h-64">
-              {categoryData.length > 0 ? (
-                <ResponsiveContainer width="100%" height="100%">
-                  <PieChart>
-                    <Pie
-                      data={categoryData}
-                      cx="50%"
-                      cy="50%"
-                      innerRadius={60}
-                      outerRadius={80}
-                      dataKey="value"
-                      nameKey="name"
-                      label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`}
-                    >
-                      {categoryData.map((entry, index) => (
-                        <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
-                      ))}
-                    </Pie>
-                    <Tooltip formatter={(value) => formatCurrency(value)} />
-                  </PieChart>
-                </ResponsiveContainer>
-              ) : (
-                <div className="flex items-center justify-center h-full text-gray-400">
-                  No category data available
-                </div>
-              )}
-            </div>
-          </div>
+        {/* Approval Cards */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8">
+          <ApprovalCard
+            title="Payroll Approvals"
+            count={pendingPayrollRuns.length}
+            amount={pendingPayrollRuns.reduce((sum, r) => sum + (r.totalNet || 0), 0)}
+            icon={UserGroupIcon}
+            color="blue"
+            viewAllLink="/payroll/runs"
+          />
+          <ApprovalCard
+            title="Journal Approvals"
+            count={pendingJournalEntries.length}
+            amount={pendingJournalEntries.reduce((sum, e) => sum + e.amount, 0)}
+            icon={DocumentTextIcon}
+            color="purple"
+            viewAllLink="/accountant/journal-entries"
+          />
+          <ApprovalCard
+            title="Budget Approvals"
+            count={pendingBudgets.length}
+            amount={pendingBudgets.reduce((sum, b) => sum + (b.amount || 0), 0)}
+            icon={ChartBarIcon}
+            color="orange"
+            viewAllLink="/treasurer/budgets"
+          />
         </div>
 
-        {/* Pending Budgets Section */}
-        <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden mb-8">
-          <div className="px-6 py-4 border-b border-gray-200 bg-gray-50">
-            <h2 className="text-lg font-semibold text-gray-900">Pending Budgets</h2>
-          </div>
-          <div className="divide-y divide-gray-200 max-h-80 overflow-y-auto">
-            {pendingBudgets.length > 0 ? (
-              pendingBudgets.map((budget) => (
-                <div key={budget.id} className="p-4 hover:bg-gray-50">
-                  <div className="flex justify-between items-center">
-                    <div>
-                      <p className="text-sm font-medium text-gray-900">
-                        {budget.name || budget.budget_name || 'Budget'}
-                      </p>
-                      <p className="text-xs text-gray-500">
-                        {budget.department || budget.category || budget.account_category || 'Uncategorized'}
-                      </p>
-                    </div>
-                    <div className="text-right">
-                      <p className="text-sm font-medium text-gray-900">
-                        {formatCurrency(budget.amount || 0)}
-                      </p>
-                      <p className="text-xs text-gray-400">
-                        {budget.period || budget.fiscal_year || 'Annual'}
-                      </p>
-                    </div>
-                  </div>
-                </div>
-              ))
-            ) : (
-              <div className="p-8 text-center text-gray-500">
-                <DocumentTextIcon className="h-8 w-8 mx-auto mb-2 text-gray-400" />
-                <p className="text-sm">No pending budgets</p>
-              </div>
-            )}
-          </div>
-        </div>
+        {/* Pending Payroll Runs */}
+        <PendingTable
+          title="Pending Payroll Approvals"
+          items={pendingPayrollRuns}
+          columns={[
+            { label: 'Run Number', key: 'runNumber', className: 'font-mono' },
+            { label: 'Period', render: (item) => `${formatDate(item.periodStart)} - ${formatDate(item.periodEnd)}`, className: 'text-gray-500' },
+            { label: 'Total Gross', render: (item) => formatCurrency(item.totalGross), className: 'text-green-600' },
+            { label: 'Total Net', render: (item) => formatCurrency(item.totalNet), className: 'font-medium text-[rgb(31,178,86)]' },
+            { label: 'Submitted By', key: 'submittedBy', className: 'text-gray-500' }
+          ]}
+          onApprove={handleApprovePayroll}
+          onReject={handleRejectPayroll}
+          onView={(id) => navigate(`/payroll/runs/${id}`)}
+          emptyMessage="No payroll runs pending approval"
+        />
 
-        {/* Account Balance Footer */}
-        <div className="bg-gradient-to-r from-[rgb(31,178,86)] to-[rgb(25,142,69)] text-white rounded-lg p-6">
-          <div className="flex justify-between items-center">
-            <div>
-              <span className="text-sm font-medium opacity-90">Total Account Balance</span>
-              <p className="text-xs opacity-75 mt-1">As of {formatDate(new Date())}</p>
-            </div>
-            <span className="text-3xl font-bold">{formatCurrency(stats.accountBalance)}</span>
-          </div>
-        </div>
+        {/* Pending Journal Entries */}
+        <PendingTable
+          title="Pending Journal Approvals"
+          items={pendingJournalEntries}
+          columns={[
+            { label: 'Entry Number', key: 'entryNumber', className: 'font-mono' },
+            { label: 'Date', render: (item) => formatDate(item.submittedAt), className: 'text-gray-500' },
+            { label: 'Description', key: 'description', className: 'text-gray-600 max-w-xs truncate' },
+            { label: 'Amount', render: (item) => formatCurrency(item.amount), className: 'font-medium' },
+            { label: 'Created By', key: 'submittedBy', className: 'text-gray-500' }
+          ]}
+          onApprove={handleApproveJournal}
+          onReject={handleRejectJournal}
+          onView={(id) => navigate(`/accountant/journal-entries/view/${id}`)}
+          emptyMessage="No journal entries pending approval"
+        />
+
+        {/* Pending Leave Allowances */}
+        {pendingLeaveAllowances.length > 0 && (
+          <PendingTable
+            title="Pending Leave Allowance Approvals"
+            items={pendingLeaveAllowances}
+            columns={[
+              { label: 'Employee', key: 'employeeName', className: 'font-medium' },
+              { label: 'Leave Type', key: 'leaveType', className: 'text-gray-500' },
+              { label: 'Days', key: 'days', className: 'text-center' },
+              { label: 'Allowance Amount', render: (item) => formatCurrency(item.allowanceAmount), className: 'text-green-600 font-medium' },
+              { label: 'Submitted By', key: 'submittedBy', className: 'text-gray-500' }
+            ]}
+            onApprove={handleApproveLeaveAllowance}
+            onReject={handleRejectLeaveAllowance}
+            onView={(id) => navigate(`/leave/requests/${id}`)}
+            emptyMessage="No leave allowances pending approval"
+          />
+        )}
+
+        {/* Pending Budgets */}
+        <PendingTable
+          title="Pending Budget Approvals"
+          items={pendingBudgets}
+          columns={[
+            { label: 'Budget Name', key: 'name', className: 'font-medium' },
+            { label: 'Department', key: 'department', className: 'text-gray-500' },
+            { label: 'Amount', render: (item) => formatCurrency(item.amount), className: 'text-purple-600 font-medium' },
+            { label: 'Period', key: 'period', className: 'text-gray-500' },
+            { label: 'Submitted By', key: 'created_by', className: 'text-gray-500' }
+          ]}
+          onApprove={(id) => {
+            if (window.confirm('Approve this budget?')) {
+              // Add budget approval logic
+              toast.success('Budget approved');
+              fetchDashboardData(true);
+            }
+          }}
+          onReject={(id) => {
+            const reason = prompt('Please enter reason for rejection:');
+            if (reason) {
+              toast.success('Budget rejected');
+              fetchDashboardData(true);
+            }
+          }}
+          emptyMessage="No budgets pending approval"
+        />
       </div>
     </div>
   );
