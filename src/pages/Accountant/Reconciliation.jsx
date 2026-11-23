@@ -1,5 +1,5 @@
 // pages/Accountant/Reconciliation.jsx
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   BanknotesIcon,
@@ -52,7 +52,7 @@ const ADJUSTMENT_SIDE = {
 };
 
 // ============================================================
-// HELPER FUNCTIONS
+// HELPERS
 // ============================================================
 const roundToTwo = (num) => Math.round((num + Number.EPSILON) * 100) / 100;
 
@@ -62,16 +62,29 @@ const safeParseFloat = (val, fallback = 0) => {
 };
 
 /**
- * Professional reconciliation formula:
- *   Reconciled Bank Balance = Statement Balance
- *     - Deposits in Transit (already booked, not on statement → subtract to match books)
- *     + Outstanding Checks (already booked, not on statement → add back)
- *     ± Bank Errors
- *
- *   Reconciled Book Balance = Book Balance
- *     ± Book Errors
- *     + Bank Adjustments (interest, fees not yet recorded)
+ * Local "draft" cache so the statement balance survives refetches and
+ * page reloads. Keyed by account + date so each period gets its own value.
  */
+const STORAGE_KEY = 'reconciliation_statement_balance_drafts_v1';
+
+const readDrafts = () => {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+};
+
+const writeDrafts = (drafts) => {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(drafts));
+  } catch {
+    /* ignore quota errors */
+  }
+};
+
+const draftKey = (accountId, date) => `${accountId}::${date}`;
 
 // ============================================================
 // COMPONENT
@@ -96,6 +109,12 @@ const Reconciliation = () => {
   const [adjustments, setAdjustments] = useState([]);
   const [reconciliationRecord, setReconciliationRecord] = useState(null);
   const [reconciliationHistory, setReconciliationHistory] = useState([]);
+
+  // ---- Statement balance input helpers ----
+  // String state so we can keep the raw text the user typed (preserves decimals,
+  // empty string while clearing, etc.). Converted to a number when needed.
+  const [statementBalanceInput, setStatementBalanceInput] = useState('');
+  const statementBalanceDirtyRef = useRef(false);
 
   // ---- UI state ----
   const [searchTerm, setSearchTerm] = useState('');
@@ -123,15 +142,12 @@ const Reconciliation = () => {
       const response = await accountantService.getReconciliationAccounts({
         type: accountType,
       });
-
       const list = response.accounts || response.data || [];
       setAccounts(list);
 
       if (list.length > 0) {
         const stillExists = list.some((a) => a.id === selectedAccountId);
-        if (!stillExists) {
-          setSelectedAccountId(list[0].id);
-        }
+        if (!stillExists) setSelectedAccountId(list[0].id);
       } else {
         setSelectedAccountId(null);
         setAccountDetails(null);
@@ -151,48 +167,81 @@ const Reconciliation = () => {
   }, [accountType, selectedAccountId]);
 
   // ============================================================
-  // FETCH: Reconciliation data (transactions + balances)
+  // FETCH: Reconciliation data
   // ============================================================
-  const fetchReconciliationData = useCallback(async () => {
-    if (!selectedAccountId) return;
-    try {
-      setLoading(true);
-      const response = await accountantService.getReconciliationData({
-        accountId: selectedAccountId,
-        asOf: reconciliationDate,
-      });
+  const fetchReconciliationData = useCallback(
+    async ({ preserveStatementInput = true } = {}) => {
+      if (!selectedAccountId) return;
+      try {
+        setLoading(true);
+        const response = await accountantService.getReconciliationData({
+          accountId: selectedAccountId,
+          asOf: reconciliationDate,
+        });
 
-      const data = response.data || response;
+        const data = response.data || response;
 
-      setAccountDetails(data.account || null);
-      setBookBalance(
-        safeParseFloat(
-          data.account?.current_balance ?? data.book_balance ?? data.bookBalance
-        )
-      );
-      setStatementBalance(safeParseFloat(data.statement_balance ?? data.statementBalance));
-      setOpeningBalance(safeParseFloat(data.opening_balance ?? data.openingBalance));
-      setReconciliationRecord(data.reconciliation || null);
+        setAccountDetails(data.account || null);
+        setBookBalance(
+          safeParseFloat(
+            data.account?.current_balance ??
+              data.book_balance ??
+              data.bookBalance
+          )
+        );
+        setOpeningBalance(
+          safeParseFloat(data.opening_balance ?? data.openingBalance)
+        );
+        setReconciliationRecord(data.reconciliation || null);
 
-      const rawTx = data.transactions || data.unreconciled_items || data.items || [];
-      setTransactions(
-        rawTx.map((t) => normalizeTransaction(t))
-      );
+        // -- Statement balance resolution --
+        // Priority: (1) local draft if user typed something, (2) server value.
+        const serverStatement = safeParseFloat(
+          data.statement_balance ?? data.statementBalance
+        );
 
-      setAdjustments(
-        (data.adjustments || []).map((a) => normalizeAdjustment(a))
-      );
-    } catch (error) {
-      console.error('Error fetching reconciliation data:', error);
-      toast.error(
-        error.response?.data?.error || 'Failed to load reconciliation data'
-      );
-      setTransactions([]);
-      setAdjustments([]);
-    } finally {
-      setLoading(false);
-    }
-  }, [selectedAccountId, reconciliationDate]);
+        const key = draftKey(selectedAccountId, reconciliationDate);
+        const drafts = readDrafts();
+        const cachedValue = drafts[key];
+
+        const shouldUseLocalDraft =
+          preserveStatementInput &&
+          (statementBalanceDirtyRef.current ||
+            (cachedValue !== undefined && Number(cachedValue) !== 0));
+
+        const nextStatement = shouldUseLocalDraft
+          ? Number(cachedValue ?? statementBalanceInput ?? 0)
+          : serverStatement;
+
+        setStatementBalance(nextStatement);
+
+        // Keep the text input in sync unless user is actively typing
+        if (!statementBalanceDirtyRef.current) {
+          setStatementBalanceInput(
+            nextStatement !== 0 ? String(nextStatement) : ''
+          );
+        }
+
+        const rawTx =
+          data.transactions || data.unreconciled_items || data.items || [];
+        setTransactions(rawTx.map((t) => normalizeTransaction(t)));
+
+        setAdjustments(
+          (data.adjustments || []).map((a) => normalizeAdjustment(a))
+        );
+      } catch (error) {
+        console.error('Error fetching reconciliation data:', error);
+        toast.error(
+          error.response?.data?.error || 'Failed to load reconciliation data'
+        );
+        setTransactions([]);
+        setAdjustments([]);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [selectedAccountId, reconciliationDate, statementBalanceInput]
+  );
 
   // ============================================================
   // FETCH: History
@@ -219,11 +268,34 @@ const Reconciliation = () => {
 
   useEffect(() => {
     if (selectedAccountId) {
-      fetchReconciliationData();
+      // Reset dirty tracking + pull the persisted draft when account/date changes
+      statementBalanceDirtyRef.current = false;
+      const key = draftKey(selectedAccountId, reconciliationDate);
+      const drafts = readDrafts();
+      const cached = drafts[key];
+      if (cached !== undefined) {
+        setStatementBalanceInput(cached === 0 ? '' : String(cached));
+        setStatementBalance(Number(cached));
+      } else {
+        setStatementBalanceInput('');
+        setStatementBalance(0);
+      }
+      fetchReconciliationData({ preserveStatementInput: false });
       fetchReconciliationHistory();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedAccountId, reconciliationDate]);
+
+  // Persist the draft to localStorage whenever the input changes
+  useEffect(() => {
+    if (!selectedAccountId) return;
+    if (!statementBalanceDirtyRef.current) return;
+    const key = draftKey(selectedAccountId, reconciliationDate);
+    const drafts = readDrafts();
+    drafts[key] = statementBalance;
+    writeDrafts(drafts);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [statementBalance, selectedAccountId, reconciliationDate]);
 
   // ============================================================
   // NORMALIZERS
@@ -233,17 +305,19 @@ const Reconciliation = () => {
     const credit = safeParseFloat(t.credit);
     const rawAmount = safeParseFloat(t.amount, debit - credit);
 
-    // Determine direction
     let direction = 'debit';
-    if (t.direction) {
-      direction = t.direction.toLowerCase();
-    } else if (credit > 0) {
-      direction = 'credit';
-    }
+    if (t.direction) direction = t.direction.toLowerCase();
+    else if (credit > 0) direction = 'credit';
 
     const type =
       t.type ||
-      (t.check_number ? 'check' : debit > 0 ? 'deposit' : credit > 0 ? 'withdrawal' : 'other');
+      (t.check_number
+        ? 'check'
+        : debit > 0
+        ? 'deposit'
+        : credit > 0
+        ? 'withdrawal'
+        : 'other');
 
     return {
       id: t.id,
@@ -268,14 +342,16 @@ const Reconciliation = () => {
     id: a.id || `adj-${Date.now()}-${Math.random()}`,
     description: a.description || '',
     amount: roundToTwo(safeParseFloat(a.amount)),
-    type: a.type || (safeParseFloat(a.amount) >= 0 ? 'addition' : 'subtraction'),
+    type:
+      a.type ||
+      (safeParseFloat(a.amount) >= 0 ? 'addition' : 'subtraction'),
     side: a.side || 'book',
     date: a.date || reconciliationDate,
     journalEntryId: a.journal_entry_id || null,
   });
 
   // ============================================================
-  // COMPUTED: Outstanding items
+  // COMPUTED
   // ============================================================
   const outstandingItems = useMemo(() => {
     const depositsInTransit = transactions.filter(
@@ -290,11 +366,7 @@ const Reconciliation = () => {
     return { depositsInTransit, outstandingChecks, withdrawals };
   }, [transactions]);
 
-  // ============================================================
-  // COMPUTED: Professional reconciliation math
-  // ============================================================
   const reconciliation = useMemo(() => {
-    // ---- BANK SIDE ----
     const bankAdjustments = adjustments.filter((a) => a.side === 'bank');
     const bankAdjustmentsTotal = bankAdjustments.reduce(
       (sum, a) => sum + safeParseFloat(a.amount),
@@ -310,7 +382,6 @@ const Reconciliation = () => {
       0
     );
 
-    // Bank side: Statement + DIT - OC + bank adjustments
     const reconciledBankBalance = roundToTwo(
       statementBalance +
         depositsInTransitTotal -
@@ -318,20 +389,21 @@ const Reconciliation = () => {
         bankAdjustmentsTotal
     );
 
-    // ---- BOOK SIDE ----
     const bookAdjustments = adjustments.filter((a) => a.side === 'book');
     const bookAdjustmentsTotal = bookAdjustments.reduce(
       (sum, a) => sum + safeParseFloat(a.amount),
       0
     );
 
-    const reconciledBookBalance = roundToTwo(bookBalance + bookAdjustmentsTotal);
+    const reconciledBookBalance = roundToTwo(
+      bookBalance + bookAdjustmentsTotal
+    );
 
-    // ---- DIFFERENCE ----
-    const difference = roundToTwo(reconciledBankBalance - reconciledBookBalance);
+    const difference = roundToTwo(
+      reconciledBankBalance - reconciledBookBalance
+    );
     const isBalanced = Math.abs(difference) < 0.01;
 
-    // ---- STATUS ----
     let status = RECONCILIATION_STATUS.NOT_STARTED;
     if (reconciliationRecord?.status === 'COMPLETED') {
       status = RECONCILIATION_STATUS.COMPLETED;
@@ -359,10 +431,66 @@ const Reconciliation = () => {
       clearedCount: transactions.filter((t) => t.reconciled).length,
       unclearedCount: transactions.filter((t) => !t.reconciled).length,
     };
-  }, [statementBalance, bookBalance, adjustments, outstandingItems, transactions, reconciliationRecord]);
+  }, [
+    statementBalance,
+    bookBalance,
+    adjustments,
+    outstandingItems,
+    transactions,
+    reconciliationRecord,
+  ]);
 
   // ============================================================
-  // ACTIONS: Reconcile / Unreconcile
+  // STATEMENT BALANCE HANDLERS
+  // ============================================================
+  const handleStatementBalanceInput = (e) => {
+    const raw = e.target.value;
+
+    // Allow: empty, digits, one decimal point, optional leading '-'
+    // (browser number input already enforces most of this, but be defensive)
+    if (raw !== '' && !/^-?\d*\.?\d*$/.test(raw)) return;
+
+    statementBalanceDirtyRef.current = true;
+    setStatementBalanceInput(raw);
+
+    const parsed = raw === '' ? 0 : parseFloat(raw);
+    setStatementBalance(isNaN(parsed) ? 0 : parsed);
+  };
+
+  const handleStatementBalanceBlur = () => {
+    // Normalise the display: 13500.00 → "13500.00", 13500. → "13500"
+    if (statementBalance === 0) {
+      setStatementBalanceInput('');
+    } else {
+      setStatementBalanceInput(String(statementBalance));
+    }
+    // Persist the final value to backend (best-effort)
+    persistStatementBalance(statementBalance);
+  };
+
+  const persistStatementBalance = async (value) => {
+    if (!selectedAccountId) return;
+    try {
+      if (
+        typeof accountantService.saveReconciliationStatementBalance ===
+        'function'
+      ) {
+        await accountantService.saveReconciliationStatementBalance({
+          accountId: selectedAccountId,
+          reconciliationDate,
+          statementBalance: value,
+        });
+      }
+      // Success: clear dirty flag so future refetches can trust the server
+      statementBalanceDirtyRef.current = false;
+    } catch (err) {
+      console.error('Could not persist statement balance:', err);
+      // Keep the draft so the value survives a page reload anyway
+    }
+  };
+
+  // ============================================================
+  // ACTIONS
   // ============================================================
   const handleReconcile = async (transactionId) => {
     if (reconciliation.isLocked) {
@@ -377,12 +505,16 @@ const Reconciliation = () => {
       });
       setTransactions((prev) =>
         prev.map((t) =>
-          t.id === transactionId ? { ...t, reconciled: true, cleared: true } : t
+          t.id === transactionId
+            ? { ...t, reconciled: true, cleared: true }
+            : t
         )
       );
       toast.success('Transaction reconciled');
     } catch (error) {
-      toast.error(error.response?.data?.error || 'Failed to reconcile transaction');
+      toast.error(
+        error.response?.data?.error || 'Failed to reconcile transaction'
+      );
     } finally {
       setSubmitting(false);
     }
@@ -400,19 +532,25 @@ const Reconciliation = () => {
       });
       setTransactions((prev) =>
         prev.map((t) =>
-          t.id === transactionId ? { ...t, reconciled: false, cleared: false } : t
+          t.id === transactionId
+            ? { ...t, reconciled: false, cleared: false }
+            : t
         )
       );
       toast.success('Transaction unreconciled');
     } catch (error) {
-      toast.error(error.response?.data?.error || 'Failed to unreconcile transaction');
+      toast.error(
+        error.response?.data?.error || 'Failed to unreconcile transaction'
+      );
     } finally {
       setSubmitting(false);
     }
   };
 
   const handleBulkReconcile = async () => {
-    const unreconciledIds = transactions.filter((t) => !t.reconciled).map((t) => t.id);
+    const unreconciledIds = transactions
+      .filter((t) => !t.reconciled)
+      .map((t) => t.id);
     if (unreconciledIds.length === 0) {
       toast('All transactions are already reconciled');
       return;
@@ -435,9 +573,6 @@ const Reconciliation = () => {
     }
   };
 
-  // ============================================================
-  // ACTIONS: Adjustments
-  // ============================================================
   const handleAddAdjustment = async () => {
     if (!adjustmentData.description.trim()) {
       toast.error('Please enter a description');
@@ -484,7 +619,9 @@ const Reconciliation = () => {
       });
       toast.success('Adjustment recorded');
     } catch (error) {
-      toast.error(error.response?.data?.error || 'Failed to add adjustment');
+      toast.error(
+        error.response?.data?.error || 'Failed to add adjustment'
+      );
     } finally {
       setSubmitting(false);
     }
@@ -500,13 +637,12 @@ const Reconciliation = () => {
       setAdjustments((prev) => prev.filter((a) => a.id !== adjustmentId));
       toast.success('Adjustment removed');
     } catch (error) {
-      toast.error(error.response?.data?.error || 'Failed to remove adjustment');
+      toast.error(
+        error.response?.data?.error || 'Failed to remove adjustment'
+      );
     }
   };
 
-  // ============================================================
-  // ACTIONS: Complete Reconciliation
-  // ============================================================
   const handleCompleteReconciliation = () => {
     if (!reconciliation.isBalanced) {
       toast.error(
@@ -537,20 +673,26 @@ const Reconciliation = () => {
         adjustmentIds: adjustments.map((a) => a.id),
       });
 
+      // Clear the local draft — the server now owns this value
+      const key = draftKey(selectedAccountId, reconciliationDate);
+      const drafts = readDrafts();
+      delete drafts[key];
+      writeDrafts(drafts);
+      statementBalanceDirtyRef.current = false;
+
       toast.success('Reconciliation completed and locked');
       setShowConfirmModal(false);
-      await fetchReconciliationData();
+      await fetchReconciliationData({ preserveStatementInput: false });
       await fetchReconciliationHistory();
     } catch (error) {
-      toast.error(error.response?.data?.error || 'Failed to complete reconciliation');
+      toast.error(
+        error.response?.data?.error || 'Failed to complete reconciliation'
+      );
     } finally {
       setSubmitting(false);
     }
   };
 
-  // ============================================================
-  // ACTIONS: Unlock
-  // ============================================================
   const confirmUnlock = async () => {
     if (!unlockReason.trim()) {
       toast.error('Please provide a reason for unlocking');
@@ -566,25 +708,30 @@ const Reconciliation = () => {
       toast.success('Reconciliation unlocked');
       setShowUnlockModal(false);
       setUnlockReason('');
-      await fetchReconciliationData();
+      await fetchReconciliationData({ preserveStatementInput: false });
     } catch (error) {
-      toast.error(error.response?.data?.error || 'Failed to unlock reconciliation');
+      toast.error(
+        error.response?.data?.error || 'Failed to unlock reconciliation'
+      );
     } finally {
       setSubmitting(false);
     }
   };
 
   // ============================================================
-  // FILTERED TRANSACTIONS
+  // FILTERS
   // ============================================================
   const filteredTransactions = useMemo(() => {
     let list = transactions;
 
     if (filter === 'reconciled') list = list.filter((t) => t.reconciled);
-    else if (filter === 'unreconciled') list = list.filter((t) => !t.reconciled);
+    else if (filter === 'unreconciled')
+      list = list.filter((t) => !t.reconciled);
     else if (filter === 'checks') list = list.filter((t) => t.type === 'check');
-    else if (filter === 'deposits') list = list.filter((t) => t.type === 'deposit');
-    else if (filter === 'withdrawals') list = list.filter((t) => t.type === 'withdrawal');
+    else if (filter === 'deposits')
+      list = list.filter((t) => t.type === 'deposit');
+    else if (filter === 'withdrawals')
+      list = list.filter((t) => t.type === 'withdrawal');
 
     if (searchTerm.trim()) {
       const q = searchTerm.toLowerCase();
@@ -598,9 +745,6 @@ const Reconciliation = () => {
     return list;
   }, [transactions, filter, searchTerm]);
 
-  // ============================================================
-  // SELECTED ACCOUNT OBJECT
-  // ============================================================
   const selectedAccount = useMemo(
     () => accounts.find((a) => a.id === selectedAccountId) || null,
     [accounts, selectedAccountId]
@@ -612,15 +756,22 @@ const Reconciliation = () => {
   const getStatusBadge = () => {
     const map = {
       NOT_STARTED: { label: 'Not Started', cls: 'bg-gray-100 text-gray-700' },
-      IN_PROGRESS: { label: 'In Progress', cls: 'bg-yellow-100 text-yellow-700' },
+      IN_PROGRESS: {
+        label: 'In Progress',
+        cls: 'bg-yellow-100 text-yellow-700',
+      },
       BALANCED: { label: 'Balanced', cls: 'bg-blue-100 text-blue-700' },
       COMPLETED: { label: 'Completed', cls: 'bg-green-100 text-green-700' },
       LOCKED: { label: 'Locked', cls: 'bg-gray-800 text-white' },
     };
     const s = map[reconciliation.status] || map.NOT_STARTED;
     return (
-      <span className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-medium ${s.cls}`}>
-        {reconciliation.status === 'COMPLETED' && <LockClosedIcon className="h-3 w-3" />}
+      <span
+        className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-medium ${s.cls}`}
+      >
+        {reconciliation.status === 'COMPLETED' && (
+          <LockClosedIcon className="h-3 w-3" />
+        )}
         {s.label}
       </span>
     );
@@ -641,7 +792,9 @@ const Reconciliation = () => {
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-6">
           <div>
             <div className="flex items-center gap-3">
-              <h1 className="text-3xl font-bold text-gray-900">Account Reconciliation</h1>
+              <h1 className="text-3xl font-bold text-gray-900">
+                Account Reconciliation
+              </h1>
               {getStatusBadge()}
             </div>
             <p className="text-sm text-gray-500 mt-1">
@@ -666,7 +819,9 @@ const Reconciliation = () => {
               disabled={loading || !selectedAccountId}
               className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-xl hover:bg-gray-50 transition-colors disabled:opacity-50"
             >
-              <ArrowPathIcon className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+              <ArrowPathIcon
+                className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`}
+              />
               Refresh
             </button>
           </div>
@@ -707,7 +862,9 @@ const Reconciliation = () => {
               </label>
               <select
                 value={selectedAccountId || ''}
-                onChange={(e) => setSelectedAccountId(parseInt(e.target.value) || null)}
+                onChange={(e) =>
+                  setSelectedAccountId(parseInt(e.target.value) || null)
+                }
                 disabled={accounts.length === 0}
                 className="w-full px-4 py-2.5 border border-gray-200 rounded-xl focus:ring-2 focus:ring-[rgb(31,178,86)] focus:border-transparent disabled:bg-gray-50 disabled:cursor-not-allowed"
               >
@@ -740,21 +897,28 @@ const Reconciliation = () => {
                 Statement Balance
               </label>
               <input
-                type="number"
-                value={statementBalance}
-                onChange={(e) => setStatementBalance(safeParseFloat(e.target.value))}
+                type="text"
+                inputMode="decimal"
+                value={statementBalanceInput}
+                onChange={handleStatementBalanceInput}
+                onBlur={handleStatementBalanceBlur}
                 disabled={reconciliation.isLocked}
-                step="0.01"
                 className="w-full px-4 py-2.5 border border-gray-200 rounded-xl focus:ring-2 focus:ring-[rgb(31,178,86)] focus:border-transparent disabled:bg-gray-50"
                 placeholder="0.00"
+                aria-label="Statement balance"
               />
+              {statementBalance !== 0 && (
+                <p className="text-xs text-gray-500 mt-1">
+                  {formatCurrency(statementBalance)}
+                </p>
+              )}
             </div>
           </div>
         </div>
 
         {selectedAccountId && (
           <>
-            {/* Reconciliation Summary — Professional Format */}
+            {/* Reconciliation Summary */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
               {/* Bank Side */}
               <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6">
@@ -765,15 +929,21 @@ const Reconciliation = () => {
                 <div className="space-y-2 text-sm font-mono">
                   <div className="flex justify-between">
                     <span className="text-gray-600">Statement Balance</span>
-                    <span className="font-semibold">{formatCurrency(statementBalance)}</span>
+                    <span className="font-semibold">
+                      {formatCurrency(statementBalance)}
+                    </span>
                   </div>
                   <div className="flex justify-between text-green-600">
                     <span>+ Deposits in Transit</span>
-                    <span>+{formatCurrency(reconciliation.depositsInTransitTotal)}</span>
+                    <span>
+                      +{formatCurrency(reconciliation.depositsInTransitTotal)}
+                    </span>
                   </div>
                   <div className="flex justify-between text-red-600">
                     <span>− Outstanding Checks</span>
-                    <span>−{formatCurrency(reconciliation.outstandingChecksTotal)}</span>
+                    <span>
+                      −{formatCurrency(reconciliation.outstandingChecksTotal)}
+                    </span>
                   </div>
                   {reconciliation.bankAdjustmentsTotal !== 0 && (
                     <div className="flex justify-between text-blue-600">
@@ -802,7 +972,9 @@ const Reconciliation = () => {
                 <div className="space-y-2 text-sm font-mono">
                   <div className="flex justify-between">
                     <span className="text-gray-600">Book Balance</span>
-                    <span className="font-semibold">{formatCurrency(bookBalance)}</span>
+                    <span className="font-semibold">
+                      {formatCurrency(bookBalance)}
+                    </span>
                   </div>
                   {reconciliation.bookAdjustmentsTotal !== 0 && (
                     <div className="flex justify-between text-blue-600">
@@ -834,7 +1006,9 @@ const Reconciliation = () => {
               <div className="flex items-center justify-between">
                 <div>
                   <p className="text-sm opacity-90 mb-1">
-                    {reconciliation.isBalanced ? 'Reconciliation Balanced' : 'Out of Balance'}
+                    {reconciliation.isBalanced
+                      ? 'Reconciliation Balanced'
+                      : 'Out of Balance'}
                   </p>
                   <p className="text-3xl font-bold">
                     {formatCurrency(Math.abs(reconciliation.difference))}
@@ -855,17 +1029,21 @@ const Reconciliation = () => {
               </div>
             </div>
 
-            {/* Outstanding Items Grid */}
+            {/* Outstanding Items */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
               {outstandingItems.depositsInTransit.length > 0 && (
                 <div className="bg-green-50 border border-green-200 rounded-xl p-4">
                   <h3 className="text-sm font-medium text-green-800 mb-3 flex items-center gap-2">
                     <ArrowTrendingDownIcon className="h-4 w-4" />
-                    Deposits in Transit ({outstandingItems.depositsInTransit.length})
+                    Deposits in Transit (
+                    {outstandingItems.depositsInTransit.length})
                   </h3>
                   <div className="space-y-2 max-h-48 overflow-y-auto">
                     {outstandingItems.depositsInTransit.map((d) => (
-                      <div key={d.id} className="flex justify-between text-sm">
+                      <div
+                        key={d.id}
+                        className="flex justify-between text-sm"
+                      >
                         <span className="text-green-700 truncate">
                           {formatDate(d.date)} — {d.description}
                         </span>
@@ -882,11 +1060,15 @@ const Reconciliation = () => {
                 <div className="bg-red-50 border border-red-200 rounded-xl p-4">
                   <h3 className="text-sm font-medium text-red-800 mb-3 flex items-center gap-2">
                     <ArrowTrendingUpIcon className="h-4 w-4" />
-                    Outstanding Checks ({outstandingItems.outstandingChecks.length})
+                    Outstanding Checks (
+                    {outstandingItems.outstandingChecks.length})
                   </h3>
                   <div className="space-y-2 max-h-48 overflow-y-auto">
                     {outstandingItems.outstandingChecks.map((c) => (
-                      <div key={c.id} className="flex justify-between text-sm">
+                      <div
+                        key={c.id}
+                        className="flex justify-between text-sm"
+                      >
                         <span className="text-red-700 truncate">
                           {c.checkNumber ? `#${c.checkNumber} — ` : ''}
                           {c.description}
@@ -901,7 +1083,7 @@ const Reconciliation = () => {
               )}
             </div>
 
-            {/* Adjustments Section */}
+            {/* Adjustments */}
             {adjustments.length > 0 && (
               <div className="bg-blue-50 border border-blue-200 rounded-xl p-4 mb-6">
                 <h3 className="text-sm font-medium text-blue-800 mb-3 flex items-center gap-2">
@@ -910,7 +1092,10 @@ const Reconciliation = () => {
                 </h3>
                 <div className="space-y-2">
                   {adjustments.map((adj) => (
-                    <div key={adj.id} className="flex justify-between items-center text-sm">
+                    <div
+                      key={adj.id}
+                      className="flex justify-between items-center text-sm"
+                    >
                       <div className="flex-1">
                         <span className="text-blue-700">{adj.description}</span>
                         <span className="ml-2 text-xs text-blue-500">
@@ -920,7 +1105,9 @@ const Reconciliation = () => {
                       <div className="flex items-center gap-2">
                         <span
                           className={
-                            adj.amount > 0 ? 'text-green-600 font-medium' : 'text-red-600 font-medium'
+                            adj.amount > 0
+                              ? 'text-green-600 font-medium'
+                              : 'text-red-600 font-medium'
                           }
                         >
                           {adj.amount > 0 ? '+' : ''}
@@ -947,9 +1134,12 @@ const Reconciliation = () => {
               <div className="px-6 py-4 border-b border-gray-100">
                 <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
                   <div>
-                    <h2 className="text-lg font-semibold text-gray-900">Transactions</h2>
+                    <h2 className="text-lg font-semibold text-gray-900">
+                      Transactions
+                    </h2>
                     <p className="text-xs text-gray-500 mt-1">
-                      {reconciliation.clearedCount} reconciled · {reconciliation.unclearedCount} outstanding
+                      {reconciliation.clearedCount} reconciled ·{' '}
+                      {reconciliation.unclearedCount} outstanding
                     </p>
                   </div>
                   <div className="flex flex-col sm:flex-row gap-3">
@@ -986,7 +1176,9 @@ const Reconciliation = () => {
                         </button>
                         <button
                           onClick={handleBulkReconcile}
-                          disabled={submitting || reconciliation.unclearedCount === 0}
+                          disabled={
+                            submitting || reconciliation.unclearedCount === 0
+                          }
                           className="inline-flex items-center gap-2 px-3 py-2 text-sm font-medium text-white bg-[rgb(31,178,86)] rounded-lg hover:bg-[rgb(25,142,69)] transition-colors disabled:opacity-50"
                         >
                           <CheckCircleIcon className="h-4 w-4" />
@@ -994,16 +1186,17 @@ const Reconciliation = () => {
                         </button>
                       </>
                     )}
-                    {reconciliation.isBalanced && reconciliation.status !== 'COMPLETED' && (
-                      <button
-                        onClick={handleCompleteReconciliation}
-                        disabled={submitting}
-                        className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-green-600 rounded-lg hover:bg-green-700 transition-colors disabled:opacity-50"
-                      >
-                        <LockClosedIcon className="h-4 w-4" />
-                        Complete
-                      </button>
-                    )}
+                    {reconciliation.isBalanced &&
+                      reconciliation.status !== 'COMPLETED' && (
+                        <button
+                          onClick={handleCompleteReconciliation}
+                          disabled={submitting}
+                          className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-green-600 rounded-lg hover:bg-green-700 transition-colors disabled:opacity-50"
+                        >
+                          <LockClosedIcon className="h-4 w-4" />
+                          Complete
+                        </button>
+                      )}
                     {reconciliation.status === 'COMPLETED' && (
                       <button
                         onClick={() => setShowUnlockModal(true)}
@@ -1021,19 +1214,36 @@ const Reconciliation = () => {
                 <table className="min-w-full divide-y divide-gray-200">
                   <thead className="bg-gray-50">
                     <tr>
-                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Date</th>
-                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Description</th>
-                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Ref/Check</th>
-                      <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase">Debit</th>
-                      <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase">Credit</th>
-                      <th className="px-6 py-3 text-center text-xs font-medium text-gray-500 uppercase">Status</th>
-                      <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase">Actions</th>
+                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">
+                        Date
+                      </th>
+                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">
+                        Description
+                      </th>
+                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">
+                        Ref/Check
+                      </th>
+                      <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase">
+                        Debit
+                      </th>
+                      <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase">
+                        Credit
+                      </th>
+                      <th className="px-6 py-3 text-center text-xs font-medium text-gray-500 uppercase">
+                        Status
+                      </th>
+                      <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase">
+                        Actions
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="bg-white divide-y divide-gray-100">
                     {filteredTransactions.length === 0 ? (
                       <tr>
-                        <td colSpan="7" className="px-6 py-12 text-center text-gray-400">
+                        <td
+                          colSpan="7"
+                          className="px-6 py-12 text-center text-gray-400"
+                        >
                           <DocumentTextIcon className="h-12 w-12 mx-auto mb-3 opacity-50" />
                           <p>No transactions found</p>
                         </td>
@@ -1130,13 +1340,17 @@ const Reconciliation = () => {
           </>
         )}
 
-        {/* Empty state if no account selected */}
+        {/* Empty state */}
         {!selectedAccountId && !loading && (
           <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-12 text-center">
             <BanknotesIcon className="h-16 w-16 text-gray-300 mx-auto mb-4" />
-            <h3 className="text-lg font-medium text-gray-900 mb-2">No Account Selected</h3>
+            <h3 className="text-lg font-medium text-gray-900 mb-2">
+              No Account Selected
+            </h3>
             <p className="text-sm text-gray-500">
-              Select a {accountType === 'bank' ? 'bank account' : 'petty cash fund'} to begin reconciliation.
+              Select a{' '}
+              {accountType === 'bank' ? 'bank account' : 'petty cash fund'} to
+              begin reconciliation.
             </p>
           </div>
         )}
@@ -1159,7 +1373,9 @@ const Reconciliation = () => {
                 onClick={(e) => e.stopPropagation()}
               >
                 <div className="flex justify-between items-center mb-4">
-                  <h2 className="text-xl font-bold text-gray-900">Add Adjustment</h2>
+                  <h2 className="text-xl font-bold text-gray-900">
+                    Add Adjustment
+                  </h2>
                   <button
                     onClick={() => setShowAdjustmentModal(false)}
                     className="p-1 text-gray-400 hover:text-gray-600 rounded-lg"
@@ -1171,19 +1387,25 @@ const Reconciliation = () => {
                 <div className="bg-blue-50 rounded-lg p-3 mb-4 text-xs text-blue-800 flex gap-2">
                   <InformationCircleIcon className="h-4 w-4 flex-shrink-0 mt-0.5" />
                   <span>
-                    Adjustments create journal entries. Bank-side adjustments affect the bank
-                    reconciliation; book-side affect the book balance.
+                    Adjustments create journal entries. Bank-side adjustments
+                    affect the bank reconciliation; book-side affect the book
+                    balance.
                   </span>
                 </div>
 
                 <div className="space-y-4">
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">Description</label>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">
+                      Description
+                    </label>
                     <input
                       type="text"
                       value={adjustmentData.description}
                       onChange={(e) =>
-                        setAdjustmentData({ ...adjustmentData, description: e.target.value })
+                        setAdjustmentData({
+                          ...adjustmentData,
+                          description: e.target.value,
+                        })
                       }
                       className="w-full px-3 py-2 border border-gray-200 rounded-lg focus:ring-2 focus:ring-[rgb(31,178,86)] focus:border-transparent"
                       placeholder="e.g., Bank service fee, Interest earned"
@@ -1191,13 +1413,18 @@ const Reconciliation = () => {
                   </div>
 
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">Amount</label>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">
+                      Amount
+                    </label>
                     <input
                       type="number"
                       step="0.01"
                       value={adjustmentData.amount}
                       onChange={(e) =>
-                        setAdjustmentData({ ...adjustmentData, amount: e.target.value })
+                        setAdjustmentData({
+                          ...adjustmentData,
+                          amount: e.target.value,
+                        })
                       }
                       className="w-full px-3 py-2 border border-gray-200 rounded-lg focus:ring-2 focus:ring-[rgb(31,178,86)] focus:border-transparent"
                       placeholder="0.00"
@@ -1206,29 +1433,47 @@ const Reconciliation = () => {
 
                   <div className="grid grid-cols-2 gap-3">
                     <div>
-                      <label className="block text-sm font-medium text-gray-700 mb-1">Type</label>
+                      <label className="block text-sm font-medium text-gray-700 mb-1">
+                        Type
+                      </label>
                       <select
                         value={adjustmentData.type}
                         onChange={(e) =>
-                          setAdjustmentData({ ...adjustmentData, type: e.target.value })
+                          setAdjustmentData({
+                            ...adjustmentData,
+                            type: e.target.value,
+                          })
                         }
                         className="w-full px-3 py-2 border border-gray-200 rounded-lg focus:ring-2 focus:ring-[rgb(31,178,86)] focus:border-transparent"
                       >
-                        <option value={ADJUSTMENT_TYPE.ADDITION}>Addition (+)</option>
-                        <option value={ADJUSTMENT_TYPE.SUBTRACTION}>Subtraction (−)</option>
+                        <option value={ADJUSTMENT_TYPE.ADDITION}>
+                          Addition (+)
+                        </option>
+                        <option value={ADJUSTMENT_TYPE.SUBTRACTION}>
+                          Subtraction (−)
+                        </option>
                       </select>
                     </div>
                     <div>
-                      <label className="block text-sm font-medium text-gray-700 mb-1">Apply to</label>
+                      <label className="block text-sm font-medium text-gray-700 mb-1">
+                        Apply to
+                      </label>
                       <select
                         value={adjustmentData.side}
                         onChange={(e) =>
-                          setAdjustmentData({ ...adjustmentData, side: e.target.value })
+                          setAdjustmentData({
+                            ...adjustmentData,
+                            side: e.target.value,
+                          })
                         }
                         className="w-full px-3 py-2 border border-gray-200 rounded-lg focus:ring-2 focus:ring-[rgb(31,178,86)] focus:border-transparent"
                       >
-                        <option value={ADJUSTMENT_SIDE.BOOK}>Book Balance</option>
-                        <option value={ADJUSTMENT_SIDE.BANK}>Bank Balance</option>
+                        <option value={ADJUSTMENT_SIDE.BOOK}>
+                          Book Balance
+                        </option>
+                        <option value={ADJUSTMENT_SIDE.BANK}>
+                          Bank Balance
+                        </option>
                       </select>
                     </div>
                   </div>
@@ -1272,7 +1517,9 @@ const Reconciliation = () => {
                 onClick={(e) => e.stopPropagation()}
               >
                 <div className="flex justify-between items-center mb-4">
-                  <h2 className="text-xl font-bold text-gray-900">Transaction Details</h2>
+                  <h2 className="text-xl font-bold text-gray-900">
+                    Transaction Details
+                  </h2>
                   <button
                     onClick={() => setShowTransactionDetail(false)}
                     className="p-1 text-gray-400 hover:text-gray-600 rounded-lg"
@@ -1290,14 +1537,21 @@ const Reconciliation = () => {
                     ['Type', selectedTransaction.type],
                     ['Debit', formatCurrency(selectedTransaction.debit)],
                     ['Credit', formatCurrency(selectedTransaction.credit)],
-                    ['Status', selectedTransaction.reconciled ? 'Reconciled' : 'Outstanding'],
+                    [
+                      'Status',
+                      selectedTransaction.reconciled
+                        ? 'Reconciled'
+                        : 'Outstanding',
+                    ],
                   ].map(([label, value]) => (
                     <div
                       key={label}
                       className="flex justify-between py-2 border-b border-gray-100 last:border-0"
                     >
                       <span className="text-sm text-gray-500">{label}:</span>
-                      <span className="text-sm font-medium text-gray-900">{value}</span>
+                      <span className="text-sm font-medium text-gray-900">
+                        {value}
+                      </span>
                     </div>
                   ))}
                 </div>
@@ -1333,7 +1587,9 @@ const Reconciliation = () => {
                 onClick={(e) => e.stopPropagation()}
               >
                 <div className="flex justify-between items-center p-6 border-b border-gray-100">
-                  <h2 className="text-xl font-bold text-gray-900">Reconciliation History</h2>
+                  <h2 className="text-xl font-bold text-gray-900">
+                    Reconciliation History
+                  </h2>
                   <button
                     onClick={() => setShowHistory(false)}
                     className="p-1 text-gray-400 hover:text-gray-600 rounded-lg"
@@ -1345,9 +1601,14 @@ const Reconciliation = () => {
                   {reconciliationHistory.length > 0 ? (
                     <div className="space-y-4">
                       {reconciliationHistory.map((item, index) => (
-                        <div key={index} className="border-l-4 border-green-500 pl-4 py-2">
+                        <div
+                          key={index}
+                          className="border-l-4 border-green-500 pl-4 py-2"
+                        >
                           <div className="flex justify-between mb-2">
-                            <span className="text-sm font-medium">{formatDate(item.date)}</span>
+                            <span className="text-sm font-medium">
+                              {formatDate(item.date)}
+                            </span>
                             <span className="text-xs text-gray-500">
                               {item.transactionsCount || 0} reconciled
                             </span>
@@ -1372,10 +1633,14 @@ const Reconciliation = () => {
                               </span>
                             </div>
                             <div>
-                              <span className="text-gray-500">Difference:</span>
+                              <span className="text-gray-500">
+                                Difference:
+                              </span>
                               <span
                                 className={`ml-1 font-medium ${
-                                  item.difference === 0 ? 'text-green-600' : 'text-red-600'
+                                  item.difference === 0
+                                    ? 'text-green-600'
+                                    : 'text-red-600'
                                 }`}
                               >
                                 {formatCurrency(item.difference)}
@@ -1418,9 +1683,12 @@ const Reconciliation = () => {
                   <div className="mx-auto w-12 h-12 bg-green-100 rounded-full flex items-center justify-center mb-3">
                     <LockClosedIcon className="h-6 w-6 text-green-600" />
                   </div>
-                  <h2 className="text-xl font-bold text-gray-900">Complete Reconciliation</h2>
+                  <h2 className="text-xl font-bold text-gray-900">
+                    Complete Reconciliation
+                  </h2>
                   <p className="text-sm text-gray-500 mt-2">
-                    This will lock all reconciled transactions. Unlocking requires an administrator.
+                    This will lock all reconciled transactions. Unlocking
+                    requires an administrator.
                   </p>
                 </div>
 
@@ -1483,7 +1751,9 @@ const Reconciliation = () => {
                 onClick={(e) => e.stopPropagation()}
               >
                 <div className="flex justify-between items-center mb-4">
-                  <h2 className="text-xl font-bold text-gray-900">Unlock Reconciliation</h2>
+                  <h2 className="text-xl font-bold text-gray-900">
+                    Unlock Reconciliation
+                  </h2>
                   <button
                     onClick={() => setShowUnlockModal(false)}
                     className="p-1 text-gray-400 hover:text-gray-600 rounded-lg"
