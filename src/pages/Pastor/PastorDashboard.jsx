@@ -236,7 +236,7 @@ const PastorDashboard = () => {
                 </Link>
                 
                 <Link
-                  to="/pastor/approved-budgets"
+                  to="/pastor/budget-approvals"
                   className="block w-full px-4 py-3 bg-green-50 text-green-700 rounded-lg hover:bg-green-100 transition-colors"
                 >
                   <div className="flex items-center justify-between">
@@ -248,7 +248,7 @@ const PastorDashboard = () => {
                 </Link>
                 
                 <Link
-                  to="/pastor/rejected-budgets"
+                  to="/pastor/budgets-rejected"
                   className="block w-full px-4 py-3 bg-red-50 text-red-700 rounded-lg hover:bg-red-100 transition-colors"
                 >
                   <div className="flex items-center justify-between">

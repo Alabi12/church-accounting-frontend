@@ -15,7 +15,7 @@ function LeaveRequestForm() {
 
   const [formData, setFormData] = useState({
     employee_id: '',
-    leave_type: 'annual',
+    leave_type: 'ANNUAL',
     start_date: '',
     end_date: '',
     reason: '',
@@ -26,7 +26,7 @@ function LeaveRequestForm() {
   const [leaveBalance, setLeaveBalance] = useState(null);
   const [selectedEmployee, setSelectedEmployee] = useState(null);
 
-  // Fetch employees for dropdown
+  // Fetch employees for dropdown (handles both array and {employees: []} shapes)
   const { data: employeesData, isLoading: employeesLoading, error: employeesError } = useQuery({
     queryKey: ['employees'],
     queryFn: () => payrollService.getEmployees({ status: 'active' }),
@@ -39,16 +39,41 @@ function LeaveRequestForm() {
   });
 
   // Fetch leave balance when employee and leave type are selected
-  const { data: balanceData, isLoading: balanceLoading, refetch: refetchBalance } = useQuery({
+  const { data: balanceData, isLoading: balanceLoading } = useQuery({
     queryKey: ['leaveBalance', formData.employee_id, formData.leave_type, new Date().getFullYear()],
-    queryFn: () => leaveService.getLeaveBalances({ 
-      employee_id: formData.employee_id,
-      leave_type: formData.leave_type,
-      year: new Date().getFullYear()
-    }),
+    queryFn: () =>
+      leaveService.getLeaveBalances({
+        employee_id: formData.employee_id,
+        leave_type: formData.leave_type,   // uppercase (matches backend codes)
+        year: new Date().getFullYear(),
+      }),
     enabled: !!formData.employee_id && !!formData.leave_type,
   });
 
+  // ── Normalized employees array ──
+  const employees = Array.isArray(employeesData)
+    ? employeesData
+    : Array.isArray(employeesData?.employees)
+      ? employeesData.employees
+      : Array.isArray(employeesData?.data)
+        ? employeesData.data
+        : [];
+
+  // ── Leave types with reliable fallback ──
+  const apiLeaveTypes = leaveTypesData?.leave_types;
+  const leaveTypes = (Array.isArray(apiLeaveTypes) && apiLeaveTypes.length > 0)
+    ? apiLeaveTypes
+    : [
+        { code: 'ANNUAL',      name: 'Annual Leave',      is_paid: true,  default_days: 20 },
+        { code: 'SICK',        name: 'Sick Leave',        is_paid: true,  default_days: 15 },
+        { code: 'BEREAVEMENT', name: 'Bereavement Leave', is_paid: true,  default_days: 5  },
+        { code: 'MATERNITY',   name: 'Maternity Leave',   is_paid: true,  default_days: 90 },
+        { code: 'PATERNITY',   name: 'Paternity Leave',   is_paid: true,  default_days: 5  },
+        { code: 'STUDY',       name: 'Study Leave',       is_paid: false, default_days: 10 },
+        { code: 'UNPAID',      name: 'Unpaid Leave',      is_paid: false, default_days: 0  },
+      ];
+
+  // ── Sync leave balance ──
   useEffect(() => {
     if (balanceData?.balances && balanceData.balances.length > 0) {
       setLeaveBalance(balanceData.balances[0]);
@@ -57,7 +82,7 @@ function LeaveRequestForm() {
     }
   }, [balanceData]);
 
-  // Calculate days when dates change
+  // ── Calculate days requested ──
   useEffect(() => {
     if (formData.start_date && formData.end_date) {
       const start = new Date(formData.start_date);
@@ -69,17 +94,17 @@ function LeaveRequestForm() {
     }
   }, [formData.start_date, formData.end_date]);
 
-  // Get selected employee details
+  // ── Sync selected employee ──
   useEffect(() => {
-    if (formData.employee_id && employeesData?.employees) {
-      const employee = employeesData.employees.find(e => e.id === parseInt(formData.employee_id));
-      setSelectedEmployee(employee);
+    if (formData.employee_id && employees.length > 0) {
+      const employee = employees.find((e) => e.id === parseInt(formData.employee_id));
+      setSelectedEmployee(employee || null);
     } else {
       setSelectedEmployee(null);
     }
-  }, [formData.employee_id, employeesData]);
+  }, [formData.employee_id, employees]);
 
-  // Create mutation
+  // ── Create mutation ──
   const createMutation = useMutation({
     mutationFn: leaveService.createLeaveRequest,
     onSuccess: () => {
@@ -95,42 +120,28 @@ function LeaveRequestForm() {
 
   const handleChange = (e) => {
     const { name, value } = e.target;
-    setFormData(prev => ({ ...prev, [name]: value }));
+    setFormData((prev) => ({ ...prev, [name]: value }));
   };
 
   const handleEmployeeChange = (e) => {
     const employeeId = e.target.value;
-    setFormData(prev => ({ ...prev, employee_id: employeeId }));
-    // Reset leave balance when employee changes
+    setFormData((prev) => ({ ...prev, employee_id: employeeId }));
     setLeaveBalance(null);
   };
 
   const handleSubmit = (e) => {
     e.preventDefault();
-    
-    if (!formData.employee_id) {
-      toast.error('Please select an employee');
-      return;
-    }
-    if (!formData.leave_type) {
-      toast.error('Please select leave type');
-      return;
-    }
-    if (!formData.start_date) {
-      toast.error('Please select start date');
-      return;
-    }
-    if (!formData.end_date) {
-      toast.error('Please select end date');
-      return;
-    }
-    if (daysRequested <= 0) {
-      toast.error('End date must be after start date');
-      return;
-    }
 
-    // Check leave balance if it's a paid leave
-    const selectedLeaveType = leaveTypesData?.leave_types?.find(lt => lt.code === formData.leave_type);
+    if (!formData.employee_id) { toast.error('Please select an employee'); return; }
+    if (!formData.leave_type) { toast.error('Please select leave type'); return; }
+    if (!formData.start_date) { toast.error('Please select start date'); return; }
+    if (!formData.end_date) { toast.error('Please select end date'); return; }
+    if (daysRequested <= 0) { toast.error('End date must be after start date'); return; }
+
+    // Check balance for paid leave
+    const selectedLeaveType = leaveTypes.find(
+      (lt) => String(lt.code).toUpperCase() === formData.leave_type.toUpperCase()
+    );
     if (selectedLeaveType?.is_paid && leaveBalance && leaveBalance.remaining < daysRequested) {
       toast.error(`Insufficient leave balance. Available: ${leaveBalance.remaining} days`);
       return;
@@ -138,42 +149,23 @@ function LeaveRequestForm() {
 
     const submitData = {
       employee_id: parseInt(formData.employee_id),
-      leave_type: formData.leave_type,
+      leave_type: formData.leave_type.toUpperCase(),
       start_date: `${formData.start_date}T00:00:00Z`,
       end_date: `${formData.end_date}T00:00:00Z`,
       reason: formData.reason || '',
-      admin_comments: formData.admin_comments || ''
+      admin_comments: formData.admin_comments || '',
     };
 
     createMutation.mutate(submitData);
   };
 
   const getLeaveTypeLabel = (code) => {
-    const types = {
-      annual: 'Annual Leave',
-      sick: 'Sick Leave',
-      bereavement: 'Bereavement Leave',
-      maternity: 'Maternity Leave',
-      paternity: 'Paternity Leave',
-      study: 'Study Leave',
-      unpaid: 'Unpaid Leave'
-    };
-    return types[code] || code;
+    const found = leaveTypes.find((lt) => String(lt.code).toUpperCase() === String(code).toUpperCase());
+    return found?.name || code;
   };
 
   if (employeesLoading) return <LoadingSpinner fullScreen />;
   if (employeesError) return <ErrorAlert message="Failed to load employees" />;
-
-  const employees = employeesData?.employees || [];
-  const leaveTypes = leaveTypesData?.leave_types || [
-    { code: 'annual', name: 'Annual Leave', is_paid: true, default_days: 20 },
-    { code: 'sick', name: 'Sick Leave', is_paid: true, default_days: 15 },
-    { code: 'bereavement', name: 'Bereavement Leave', is_paid: true, default_days: 5 },
-    { code: 'maternity', name: 'Maternity Leave', is_paid: true, default_days: 90 },
-    { code: 'paternity', name: 'Paternity Leave', is_paid: true, default_days: 5 },
-    { code: 'study', name: 'Study Leave', is_paid: false, default_days: 10 },
-    { code: 'unpaid', name: 'Unpaid Leave', is_paid: false, default_days: 0 },
-  ];
 
   return (
     <div className="min-h-screen bg-gray-50 py-8">
@@ -187,7 +179,9 @@ function LeaveRequestForm() {
           </button>
           <div>
             <h1 className="text-2xl font-semibold text-gray-900">New Leave Request</h1>
-            <p className="text-sm text-gray-500 mt-1">Create a leave request from printed form (Admin/HR only)</p>
+            <p className="text-sm text-gray-500 mt-1">
+              Create a leave request from printed form (Admin/HR only)
+            </p>
           </div>
         </div>
 
@@ -196,7 +190,7 @@ function LeaveRequestForm() {
             <div className="px-6 py-4 border-b border-gray-200 bg-gray-50">
               <h2 className="text-lg font-medium text-gray-900">Leave Request Details</h2>
             </div>
-            
+
             <div className="p-6 space-y-6">
               {/* Employee Selection */}
               <div>
@@ -213,18 +207,23 @@ function LeaveRequestForm() {
                     className="block w-full pl-10 rounded-md border-0 py-2.5 text-gray-900 ring-1 ring-inset ring-gray-300 focus:ring-2 focus:ring-inset focus:ring-[rgb(31,178,86)] sm:text-sm"
                   >
                     <option value="">Select Employee</option>
-                    {employees.map(emp => (
+                    {employees.map((emp) => (
                       <option key={emp.id} value={emp.id}>
-                        {emp.full_name} ({emp.employee_number}) - {emp.position}
+                        {emp.full_name} ({emp.employee_number}) - {emp.position || 'N/A'}
                       </option>
                     ))}
                   </select>
                 </div>
+                {employees.length === 0 && (
+                  <p className="text-xs text-red-600 mt-1">
+                    No active employees found. Add one under Payroll → Employees.
+                  </p>
+                )}
                 {selectedEmployee && (
                   <div className="mt-2 flex gap-4 text-xs text-gray-500">
                     <span className="flex items-center">
                       <BriefcaseIcon className="h-3 w-3 mr-1" />
-                      {selectedEmployee.position}
+                      {selectedEmployee.position || 'N/A'}
                     </span>
                     <span className="flex items-center">
                       <BuildingOfficeIcon className="h-3 w-3 mr-1" />
@@ -250,9 +249,9 @@ function LeaveRequestForm() {
                   required
                   className="block w-full rounded-md border-0 py-2.5 text-gray-900 ring-1 ring-inset ring-gray-300 focus:ring-2 focus:ring-inset focus:ring-[rgb(31,178,86)] sm:text-sm"
                 >
-                  {leaveTypes.map(type => (
-                    <option key={type.code} value={type.code}>
-                      {getLeaveTypeLabel(type.code)} {type.is_paid ? `(Paid - ${type.default_days} days)` : '(Unpaid)'}
+                  {leaveTypes.map((type) => (
+                    <option key={type.code} value={String(type.code).toUpperCase()}>
+                      {type.name} {type.is_paid ? `(Paid - ${type.default_days ?? 0} days)` : '(Unpaid)'}
                     </option>
                   ))}
                 </select>
@@ -266,32 +265,49 @@ function LeaveRequestForm() {
               )}
 
               {leaveBalance && (
-                <div className={`p-3 rounded-lg ${
-                  leaveBalance.remaining >= daysRequested 
-                    ? 'bg-green-50 border border-green-200' 
-                    : 'bg-red-50 border border-red-200'
-                }`}>
+                <div
+                  className={`p-3 rounded-lg ${
+                    leaveBalance.remaining >= daysRequested
+                      ? 'bg-green-50 border border-green-200'
+                      : 'bg-red-50 border border-red-200'
+                  }`}
+                >
                   <div className="flex justify-between items-center">
                     <div>
                       <p className="text-sm font-medium">Leave Balance</p>
-                      <p className="text-2xl font-bold text-[rgb(31,178,86)]">{leaveBalance.remaining} days</p>
+                      <p className="text-2xl font-bold text-[rgb(31,178,86)]">
+                        {leaveBalance.remaining} days
+                      </p>
                     </div>
                     <div className="text-right">
-                      <p className="text-xs text-gray-500">Total: {leaveBalance.annual_entitlement} days</p>
-                      <p className="text-xs text-red-500">Used: {leaveBalance.used} days</p>
+                      <p className="text-xs text-gray-500">
+                        Total: {leaveBalance.annual_entitlement} days
+                      </p>
+                      <p className="text-xs text-red-500">
+                        Used: {leaveBalance.used} days
+                      </p>
                     </div>
                   </div>
                   <div className="mt-2 w-full bg-gray-200 rounded-full h-2">
                     <div
                       className={`h-2 rounded-full ${
-                        (leaveBalance.used / leaveBalance.annual_entitlement) > 0.9 ? 'bg-red-500' : 'bg-[rgb(31,178,86)]'
+                        leaveBalance.annual_entitlement > 0 &&
+                        leaveBalance.used / leaveBalance.annual_entitlement > 0.9
+                          ? 'bg-red-500'
+                          : 'bg-[rgb(31,178,86)]'
                       }`}
-                      style={{ width: `${(leaveBalance.used / leaveBalance.annual_entitlement) * 100}%` }}
+                      style={{
+                        width:
+                          leaveBalance.annual_entitlement > 0
+                            ? `${(leaveBalance.used / leaveBalance.annual_entitlement) * 100}%`
+                            : '0%',
+                      }}
                     />
                   </div>
                   {daysRequested > 0 && leaveBalance.remaining < daysRequested && (
                     <p className="text-xs text-red-600 mt-2">
-                      Warning: You are requesting {daysRequested} days but only {leaveBalance.remaining} days available.
+                      Warning: You are requesting {daysRequested} days but only{' '}
+                      {leaveBalance.remaining} days available.
                     </p>
                   )}
                 </div>

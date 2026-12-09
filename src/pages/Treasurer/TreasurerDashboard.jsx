@@ -148,14 +148,22 @@ const TreasurerDashboard = () => {
   };
 
   const handleApprovePayroll = async (runId) => {
-    if (!window.confirm('Approve this payroll run?')) return;
+    if (!window.confirm('Approve this payroll run and post to ledger?')) return;
     setProcessingId(runId);
     try {
-      await payrollService.approvePayrollRun(runId);
-      toast.success('Payroll run approved');
+      const result = await payrollService.approvePayrollRun(runId);
+
+      if (result.posted === false) {
+        toast.error(
+          `Approved but posting failed: ${result.post_error}. Retry from the run detail page.`,
+          { duration: 8000 }
+        );
+      } else {
+        toast.success('Payroll approved and posted to ledger');
+      }
       fetchDashboardData(true);
     } catch (error) {
-      toast.error(error.response?.data?.error || 'Failed to approve');
+      toast.error(error.response?.data?.error || 'Failed to approve payroll run');
     } finally {
       setProcessingId(null);
     }
@@ -354,7 +362,7 @@ const TreasurerDashboard = () => {
   const totalPending = stats.pendingApprovals;
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-gray-50 to-gray-100">
+    <div className="min-h-screen bg-linear-to-br from-gray-50 to-gray-100">
       {/* Header */}
       <div className="bg-white border-b border-gray-200 sticky top-0 z-10">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">

@@ -1,6 +1,6 @@
 // pages/Accountant/AccountantDashboard.jsx
 import React, { useState, useEffect, useMemo } from 'react';
-import { motion } from 'framer-motion';
+import { motion, AnimatePresence } from 'framer-motion';
 import { Link } from 'react-router-dom';
 import {
   DocumentTextIcon,
@@ -20,6 +20,8 @@ import {
   ArrowPathIcon,
   BuildingLibraryIcon,
   UserGroupIcon,
+  PaperAirplaneIcon,
+  XMarkIcon,
 } from '@heroicons/react/24/outline';
 import {
   AreaChart,
@@ -35,6 +37,7 @@ import {
   Legend,
 } from 'recharts';
 import { accountantService } from '../../services/accountant';
+import { payrollService } from '../../services/payrollService';
 import LoadingSpinner from '../../components/common/LoadingSpinner';
 import { formatCurrency, formatDate } from '../../utils/formatters';
 import { useAuth } from '../../context/AuthContext';
@@ -54,9 +57,6 @@ const COLORS = {
 // ============================================================
 // CURRENCY HELPERS
 // ============================================================
-// Resolve the active currency from the user's church.
-// Your backend uses GHS by default — this honors that,
-// while letting any church override it via church.currency.
 function resolveCurrency(user) {
   return (
     user?.church?.currency ||
@@ -66,8 +66,6 @@ function resolveCurrency(user) {
   );
 }
 
-// Compact currency formatter for chart axes (e.g. "12.3k", "1.2M")
-// Uses Intl so it respects the currency's symbol and locale.
 function makeCompactFormatter(currency) {
   const formatter = new Intl.NumberFormat(undefined, {
     style: 'currency',
@@ -110,13 +108,25 @@ const AccountantDashboard = () => {
     EXPENSE: 0
   });
 
-  // Currency resolved once per user change
+  // ---- Payroll: runs ready to post or pay ----
+  const [approvedPayrollRuns, setApprovedPayrollRuns] = useState([]);
+  const [processedPayrollRuns, setProcessedPayrollRuns] = useState([]);
+  const [postingId, setPostingId] = useState(null);
+  const [allBankAccounts, setAllBankAccounts] = useState([]);
+
+  // ---- Payment modal state ----
+  const [paymentModalRun, setPaymentModalRun] = useState(null);
+  const [paymentAccountId, setPaymentAccountId] = useState('');
+  const [paymentMethod, setPaymentMethod] = useState('bank_transfer');
+  const [paymentDate, setPaymentDate] = useState(
+    new Date().toISOString().split('T')[0]
+  );
+  const [processingPayment, setProcessingPayment] = useState(false);
+
   const currency = useMemo(() => resolveCurrency(user), [user]);
   const compactCurrency = useMemo(() => makeCompactFormatter(currency), [currency]);
 
-  // Local money formatter that honors the church currency (falls back to shared util)
   const fmtCurrency = (amount) => {
-    // If the shared util already handles currency, prefer it; otherwise use Intl
     try {
       return formatCurrency(amount, currency);
     } catch {
@@ -139,7 +149,17 @@ const AccountantDashboard = () => {
       if (showToast) setRefreshing(true);
       else setLoading(true);
 
-      const [pendingJournalRes, statsData, recentData, trendsData, balancesData, alertsData, accountBalancesData] = await Promise.all([
+      const [
+        pendingJournalRes,
+        statsData,
+        recentData,
+        trendsData,
+        balancesData,
+        alertsData,
+        accountBalancesData,
+        approvedPayrollRes,
+        processedPayrollRes,
+      ] = await Promise.all([
         accountantService.getJournalEntries({ status: 'PENDING' }).catch(() => ({ entries: [] })),
         accountantService.getDashboardStats().catch(() => ({
           totalIncome: 0,
@@ -157,9 +177,12 @@ const AccountantDashboard = () => {
           ASSET: 0, LIABILITY: 0, EQUITY: 0, REVENUE: 0, EXPENSE: 0
         })),
         accountantService.getAlerts().catch(() => ({ alerts: [] })),
-        accountantService.getAccounts({ perPage: 100 }).catch(() => ({ accounts: [] }))
+        accountantService.getAccounts({ perPage: 100 }).catch(() => ({ accounts: [] })),
+        payrollService.getPayrollRuns({ status: 'APPROVED' }).catch(() => ({ runs: [] })),
+        payrollService.getPayrollRuns({ status: 'PROCESSED' }).catch(() => ({ runs: [] })),
       ]);
 
+      // ---- Pending journal approvals ----
       const pendingEntries = pendingJournalRes.entries || [];
       setPendingApprovals(pendingEntries);
       setPendingCount(pendingEntries.length);
@@ -194,7 +217,9 @@ const AccountantDashboard = () => {
       setTrendData(trendsData);
       setChartData(trendsData.length ? trendsData : getDefaultChartData());
 
-      const accountsList = accountBalancesData.accounts || [];
+      const accountsList = Array.isArray(accountBalancesData)
+  ? accountBalancesData
+  : (accountBalancesData?.accounts ?? []);
       const topAccounts = accountsList
         .filter(acc => Math.abs(acc.balance) > 0)
         .sort((a, b) => Math.abs(b.balance) - Math.abs(a.balance))
@@ -208,10 +233,32 @@ const AccountantDashboard = () => {
         }));
       setAccountBalances(topAccounts);
 
+      // Collect bank/cash accounts for payment modal (ASSET accounts only)
+      const bankCashAccounts = accountsList
+        .filter(acc =>
+          (acc.account_type || acc.type) === 'ASSET' &&
+          (acc.account_code?.startsWith('10') || acc.name?.toLowerCase().includes('bank') || acc.name?.toLowerCase().includes('cash'))
+        )
+        .map(acc => ({
+          id: acc.id,
+          name: acc.name,
+          account_code: acc.account_code || acc.code,
+          current_balance: acc.current_balance || acc.balance || 0,
+        }));
+      setAllBankAccounts(bankCashAccounts);
+
       const uniqueAlerts = Array.from(
         new Map((alertsData.alerts || []).map(alert => [alert.id, alert])).values()
       );
       setAlerts(uniqueAlerts);
+
+      // ---- Payroll runs ready to post (APPROVED) ----
+      const approvedRuns = approvedPayrollRes.runs || approvedPayrollRes.data || [];
+      setApprovedPayrollRuns(Array.isArray(approvedRuns) ? approvedRuns : []);
+
+      // ---- Payroll runs ready to pay (PROCESSED) ----
+      const processedRuns = processedPayrollRes.runs || processedPayrollRes.data || [];
+      setProcessedPayrollRuns(Array.isArray(processedRuns) ? processedRuns : []);
 
       if (showToast) toast.success('Dashboard refreshed');
 
@@ -261,7 +308,7 @@ const AccountantDashboard = () => {
   ];
 
   const getAlertColor = (severity) => {
-    switch(severity?.toLowerCase()) {
+    switch (severity?.toLowerCase()) {
       case 'high': return 'bg-red-50 border-red-200 text-red-800';
       case 'medium': return 'bg-yellow-50 border-yellow-200 text-yellow-800';
       case 'low': return 'bg-blue-50 border-blue-200 text-blue-800';
@@ -277,8 +324,102 @@ const AccountantDashboard = () => {
       'PENDING': 'bg-yellow-100 text-yellow-800',
       'APPROVED': 'bg-blue-100 text-blue-800',
       'REJECTED': 'bg-red-100 text-red-800',
+      'PAID': 'bg-emerald-100 text-emerald-800',
     };
     return styles[status?.toUpperCase()] || 'bg-gray-100 text-gray-800';
+  };
+
+  // ---- Post payroll to ledger ----
+  const handlePostPayroll = async (runId, runNumber) => {
+    if (!window.confirm(
+      `Post payroll run ${runNumber} to the general ledger?\n\n` +
+      `This will create a journal entry, update account balances, ` +
+      `and mark the run as PROCESSED.`
+    )) return;
+
+    try {
+      setPostingId(runId);
+      await payrollService.postPayrollJournal(runId);
+      toast.success(`Payroll ${runNumber} posted to ledger successfully`);
+      await fetchDashboardData(true);
+    } catch (error) {
+      const msg =
+        error.response?.data?.error ||
+        error.response?.data?.message ||
+        'Failed to post payroll to ledger';
+      const breakdown = error.response?.data?.breakdown;
+      if (breakdown) {
+        toast.error(
+          `${msg}\nDebits: ${fmtCurrency(breakdown.difference + (breakdown.net_pay + breakdown.ssnit_employee + breakdown.paye + (breakdown.provident_fund || 0) + (breakdown.other_deductions || 0)))}\n` +
+          `Credits: ${fmtCurrency(breakdown.net_pay + breakdown.ssnit_employee + breakdown.paye + (breakdown.provident_fund || 0) + (breakdown.other_deductions || 0))}`,
+          { duration: 8000 }
+        );
+      } else {
+        toast.error(msg, { duration: 6000 });
+      }
+    } finally {
+      setPostingId(null);
+    }
+  };
+
+  // ---- Pay payroll (open modal) ----
+  const openPaymentModal = (run) => {
+    setPaymentModalRun(run);
+    setPaymentAccountId(String(allBankAccounts[0]?.id || ''));
+    setPaymentMethod('bank_transfer');
+    setPaymentDate(new Date().toISOString().split('T')[0]);
+  };
+
+  const closePaymentModal = () => {
+    if (processingPayment) return;
+    setPaymentModalRun(null);
+    setPaymentAccountId('');
+    setPaymentMethod('bank_transfer');
+  };
+
+
+  // ---- Submit payment ----
+  const handlePayPayroll = async () => {
+    if (!paymentModalRun) return;
+    if (!paymentAccountId) {
+      return toast.error('Please select a payment account');
+    }
+
+    const selectedAccount = allBankAccounts.find(a => String(a.id) === String(paymentAccountId));
+    if (!selectedAccount) {
+      return toast.error('Payment account not found');
+    }
+
+    const requiredAmount =
+      (paymentModalRun.total_net || 0) +
+      (paymentModalRun.total_deductions || 0) +
+      (paymentModalRun.total_ssnit_employer || 0);
+
+    if ((selectedAccount.current_balance || 0) < requiredAmount) {
+      return toast.error(
+        `Insufficient funds. ${selectedAccount.name} has ${fmtCurrency(selectedAccount.current_balance)}, needs ${fmtCurrency(requiredAmount)}`
+      );
+    }
+
+    try {
+      setProcessingPayment(true);
+      await payrollService.payPayrollRun(paymentModalRun.id, {
+        paymentAccountId: parseInt(paymentAccountId),
+        paymentMethod,
+        paymentDate,
+      });
+      toast.success(
+        `Payroll ${paymentModalRun.run_number} paid successfully. ` +
+        `${fmtCurrency(requiredAmount)} from ${selectedAccount.name}.`
+      );
+      closePaymentModal();
+      await fetchDashboardData(true);
+    } catch (error) {
+      const msg = error.response?.data?.error || 'Failed to pay payroll';
+      toast.error(msg, { duration: 6000 });
+    } finally {
+      setProcessingPayment(false);
+    }
   };
 
   const StatCard = ({ title, value, subtitle, icon: Icon, color, trend, isCurrency = true, onClick }) => (
@@ -339,7 +480,7 @@ const AccountantDashboard = () => {
   if (loading) return <LoadingSpinner fullScreen />;
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-gray-50 to-gray-100">
+    <div className="min-h-screen bg-linear-to-br from-gray-50 to-gray-100">
       {/* Header Section */}
       <div className="bg-white border-b border-gray-200 sticky top-0 z-10">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
@@ -382,7 +523,7 @@ const AccountantDashboard = () => {
                 animate={{ opacity: 1, x: 0 }}
                 className={`border rounded-xl p-4 flex items-start ${getAlertColor(alert.severity)}`}
               >
-                <ExclamationTriangleIcon className="h-5 w-5 mr-3 flex-shrink-0 mt-0.5" />
+                <ExclamationTriangleIcon className="h-5 w-5 mr-3 shrink-0 mt-0.5" />
                 <div className="flex-1">
                   <p className="text-sm font-medium">{alert.message}</p>
                   {alert.timestamp && (
@@ -416,11 +557,11 @@ const AccountantDashboard = () => {
             trend={-8.2}
             isCurrency={true}
           />
-         <StatCard
+          <StatCard
             title="Net Surplus/(Deficit)"
             value={netIncome}
             subtitle={netIncome >= 0 ? 'Favorable' : 'Unfavorable'}
-            icon={BanknotesIcon}              // ← neutral: stack of bills
+            icon={BanknotesIcon}
             color={netIncome >= 0 ? "blue" : "orange"}
             isCurrency={true}
           />
@@ -434,6 +575,181 @@ const AccountantDashboard = () => {
             onClick={() => window.location.href = '/accountant/pending-approvals'}
           />
         </div>
+
+        {/* Payroll Runs Ready to Post (APPROVED) */}
+        {approvedPayrollRuns.length > 0 && (
+          <motion.div
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="bg-white rounded-2xl shadow-sm border border-purple-200 overflow-hidden mb-8"
+          >
+            <div className="px-6 py-4 border-b border-gray-100 bg-purple-50">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <PaperAirplaneIcon className="h-5 w-5 text-purple-600" />
+                  <h2 className="text-lg font-semibold text-gray-900">
+                    Payroll Runs Ready to Post
+                  </h2>
+                  <span className="px-2 py-0.5 text-xs font-medium bg-purple-200 text-purple-800 rounded-full">
+                    {approvedPayrollRuns.length}
+                  </span>
+                </div>
+                <Link
+                  to="/payroll/runs"
+                  className="text-sm text-[rgb(31,178,86)] hover:underline flex items-center"
+                >
+                  View all runs
+                  <ChevronRightIcon className="h-4 w-4 ml-1" />
+                </Link>
+              </div>
+              <p className="text-xs text-gray-500 mt-1">
+                Approved by treasurer. Post to the ledger to recognize the expense and liabilities.
+              </p>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="min-w-full divide-y divide-gray-200">
+                <thead className="bg-gray-50">
+                  <tr>
+                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Run #</th>
+                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Period</th>
+                    <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase">Gross</th>
+                    <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase">Net</th>
+                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Approved</th>
+                    <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="bg-white divide-y divide-gray-100">
+                  {approvedPayrollRuns.map((run) => (
+                    <tr key={run.id} className="hover:bg-purple-50/30 transition-colors">
+                      <td className="px-6 py-4 whitespace-nowrap text-sm font-mono font-medium text-gray-900">
+                        {run.run_number}
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
+                        {formatDate(run.period_start)} – {formatDate(run.period_end)}
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap text-sm text-right text-gray-700">
+                        {fmtCurrency(run.total_gross)}
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap text-sm text-right font-medium text-purple-700">
+                        {fmtCurrency(run.total_net)}
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
+                        {run.approved_at ? formatDate(run.approved_at) : '—'}
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap text-right">
+                        <div className="flex items-center justify-end gap-2">
+                          <Link
+                            to={`/payroll/runs/${run.id}`}
+                            className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
+                            title="View details"
+                          >
+                            <EyeIcon className="h-4 w-4" />
+                          </Link>
+                          <button
+                            onClick={() => handlePostPayroll(run.id, run.run_number)}
+                            disabled={postingId === run.id}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-purple-600 rounded-lg hover:bg-purple-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                            title="Post to general ledger"
+                          >
+                            <PaperAirplaneIcon className="h-3.5 w-3.5" />
+                            {postingId === run.id ? 'Posting…' : 'Post to Ledger'}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </motion.div>
+        )}
+
+        {/* NEW: Payroll Runs Ready to Pay (PROCESSED) */}
+        {processedPayrollRuns.length > 0 && (
+          <motion.div
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="bg-white rounded-2xl shadow-sm border border-emerald-200 overflow-hidden mb-8"
+          >
+            <div className="px-6 py-4 border-b border-gray-100 bg-emerald-50">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <BanknotesIcon className="h-5 w-5 text-emerald-600" />
+                  <h2 className="text-lg font-semibold text-gray-900">
+                    Payroll Runs Ready to Pay
+                  </h2>
+                  <span className="px-2 py-0.5 text-xs font-medium bg-emerald-200 text-emerald-800 rounded-full">
+                    {processedPayrollRuns.length}
+                  </span>
+                </div>
+                <Link
+                  to="/payroll/runs"
+                  className="text-sm text-[rgb(31,178,86)] hover:underline flex items-center"
+                >
+                  View all runs
+                  <ChevronRightIcon className="h-4 w-4 ml-1" />
+                </Link>
+              </div>
+              <p className="text-xs text-gray-500 mt-1">
+                Posted to ledger. Pay now to clear liabilities and reduce the bank/cash balance.
+              </p>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="min-w-full divide-y divide-gray-200">
+                <thead className="bg-gray-50">
+                  <tr>
+                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Run #</th>
+                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Period</th>
+                    <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase">Net Pay</th>
+                    <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase">Employees</th>
+                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Posted</th>
+                    <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="bg-white divide-y divide-gray-100">
+                  {processedPayrollRuns.map((run) => (
+                    <tr key={run.id} className="hover:bg-emerald-50/30 transition-colors">
+                      <td className="px-6 py-4 whitespace-nowrap text-sm font-mono font-medium text-gray-900">
+                        {run.run_number}
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
+                        {formatDate(run.period_start)} – {formatDate(run.period_end)}
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap text-sm text-right font-medium text-emerald-700">
+                        {fmtCurrency(run.total_net)}
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap text-sm text-right text-gray-700">
+                        {run.employee_count || '—'}
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
+                        {run.created_at ? formatDate(run.created_at) : '—'}
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap text-right">
+                        <div className="flex items-center justify-end gap-2">
+                          <Link
+                            to={`/payroll/runs/${run.id}`}
+                            className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
+                            title="View details"
+                          >
+                            <EyeIcon className="h-4 w-4" />
+                          </Link>
+                          <button
+                            onClick={() => openPaymentModal(run)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 transition-colors"
+                            title="Pay employees"
+                          >
+                            <BanknotesIcon className="h-3.5 w-3.5" />
+                            Pay Payroll
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </motion.div>
+        )}
 
         {/* Pending Approvals List */}
         {pendingApprovals.length > 0 && (
@@ -548,7 +864,6 @@ const AccountantDashboard = () => {
 
         {/* Charts Section */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-8">
-          {/* Financial Trend Chart */}
           <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6">
             <div className="flex items-center justify-between mb-6">
               <div>
@@ -577,17 +892,16 @@ const AccountantDashboard = () => {
                   <AreaChart data={trendData}>
                     <defs>
                       <linearGradient id="incomeGradient" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor={COLORS.income} stopOpacity={0.3}/>
-                        <stop offset="95%" stopColor={COLORS.income} stopOpacity={0}/>
+                        <stop offset="5%" stopColor={COLORS.income} stopOpacity={0.3} />
+                        <stop offset="95%" stopColor={COLORS.income} stopOpacity={0} />
                       </linearGradient>
                       <linearGradient id="expenseGradient" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor={COLORS.expense} stopOpacity={0.3}/>
-                        <stop offset="95%" stopColor={COLORS.expense} stopOpacity={0}/>
+                        <stop offset="5%" stopColor={COLORS.expense} stopOpacity={0.3} />
+                        <stop offset="95%" stopColor={COLORS.expense} stopOpacity={0} />
                       </linearGradient>
                     </defs>
                     <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
                     <XAxis dataKey="month" stroke="#9ca3af" fontSize={12} />
-                    {/* ✅ Dynamic YAxis formatter — respects church currency */}
                     <YAxis tickFormatter={compactCurrency} stroke="#9ca3af" fontSize={12} />
                     <Tooltip content={<CustomTooltip />} />
                     <Area type="monotone" dataKey="income" stroke={COLORS.income} fill="url(#incomeGradient)" name="Income" />
@@ -603,7 +917,6 @@ const AccountantDashboard = () => {
             </div>
           </div>
 
-          {/* Balance Sheet Distribution */}
           <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6">
             <h2 className="text-lg font-semibold text-gray-900 mb-4">Balance Sheet Distribution</h2>
             <div className="h-80">
@@ -818,6 +1131,149 @@ const AccountantDashboard = () => {
           Last updated: {new Date().toLocaleString()}
         </div>
       </div>
+
+      {/* ============================================================
+          PAYMENT MODAL
+          ============================================================ */}
+      <AnimatePresence>
+        {paymentModalRun && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4"
+            onClick={closePaymentModal}
+          >
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between mb-4">
+                <div className="flex items-center gap-2">
+                  <BanknotesIcon className="h-6 w-6 text-emerald-600" />
+                  <h2 className="text-xl font-bold text-gray-900">Pay Payroll</h2>
+                </div>
+                <button
+                  onClick={closePaymentModal}
+                  disabled={processingPayment}
+                  className="p-1 text-gray-400 hover:text-gray-600 rounded-lg disabled:opacity-50"
+                >
+                  <XMarkIcon className="h-6 w-6" />
+                </button>
+              </div>
+
+              <div className="bg-blue-50 border border-blue-200 rounded-lg p-3 mb-4 text-xs text-blue-800">
+                <p className="font-medium mb-1">Payroll: {paymentModalRun.run_number}</p>
+                <p className="text-xs">
+                  {formatDate(paymentModalRun.period_start)} – {formatDate(paymentModalRun.period_end)}
+                </p>
+                <p className="text-xs mt-1">
+                  This will <strong>clear the liabilities</strong> (Net Pay, SSNIT, PAYE, Provident) and{' '}
+                  <strong>reduce the bank/cash account</strong> by the total amount.
+                </p>
+              </div>
+
+              <div className="space-y-4">
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                    Payment Account *
+                  </label>
+                  <select
+                    value={paymentAccountId}
+                    onChange={(e) => setPaymentAccountId(e.target.value)}
+                    disabled={processingPayment || allBankAccounts.length === 0}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-transparent disabled:bg-gray-50"
+                  >
+                    {allBankAccounts.length === 0 && (
+                      <option value="">No bank/cash accounts available</option>
+                    )}
+                    {allBankAccounts.map((acc) => (
+                      <option key={acc.id} value={acc.id}>
+                        {acc.account_code} — {acc.name} ({fmtCurrency(acc.current_balance)})
+                      </option>
+                    ))}
+                  </select>
+                  {paymentAccountId && (
+                    <p className="text-xs text-gray-500 mt-1">
+                      Available balance:{' '}
+                      {fmtCurrency(
+                        allBankAccounts.find(a => String(a.id) === String(paymentAccountId))?.current_balance || 0
+                      )}
+                    </p>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                    Payment Method
+                  </label>
+                  <select
+                    value={paymentMethod}
+                    onChange={(e) => setPaymentMethod(e.target.value)}
+                    disabled={processingPayment}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-transparent disabled:bg-gray-50"
+                  >
+                    <option value="bank_transfer">Bank Transfer</option>
+                    <option value="cheque">Cheque</option>
+                    <option value="cash">Cash</option>
+                    <option value="mobile_money">Mobile Money</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                    Payment Date
+                  </label>
+                  <input
+                    type="date"
+                    value={paymentDate}
+                    onChange={(e) => setPaymentDate(e.target.value)}
+                    disabled={processingPayment}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-transparent disabled:bg-gray-50"
+                  />
+                </div>
+              </div>
+
+                            <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-4 mt-4">
+                <div className="flex justify-between items-center">
+                  <span className="text-sm font-medium text-emerald-900">Total to pay:</span>
+                  <span className="text-2xl font-bold text-emerald-700">
+                    {fmtCurrency(
+                      (paymentModalRun.total_net || 0) +
+                      (paymentModalRun.total_deductions || 0) +
+                      (paymentModalRun.total_ssnit_employer || 0)
+                    )}
+                  </span>
+                </div>
+                <p className="text-xs text-emerald-700 mt-1">
+                  Clears Net Pay, PAYE, SSNIT and Provident Fund liabilities
+                </p>
+              </div>
+
+              <div className="flex gap-3 justify-end mt-6">
+                <button
+                  onClick={closePaymentModal}
+                  disabled={processingPayment}
+                  className="px-4 py-2 text-sm font-medium text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200 disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  onClick={handlePayPayroll}
+                  disabled={processingPayment || !paymentAccountId}
+                  className="inline-flex items-center gap-2 px-5 py-2 text-sm font-medium text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <BanknotesIcon className="h-4 w-4" />
+                  {processingPayment ? 'Processing…' : 'Confirm Payment'}
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 };

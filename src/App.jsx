@@ -86,6 +86,7 @@ const ExpenseApprovals = lazy(() => import('./pages/Pastor/ExpenseApprovals'));
 const MemberGivingPastor = lazy(() => import('./pages/Pastor/MemberGiving'));
 const BudgetApprovals = lazy(() => import('./pages/Pastor/BudgetApprovals'));
 const ActiveBudgets = lazy(() => import('./pages/Pastor/ActiveBudgets'));
+const RejectedBudgets = lazy(() => import('./pages/Pastor/RejectedBudgets'));
 const BudgetDetails = lazy(() => import('./pages/Budgets/BudgetDetails'));
 const BudgetReview = lazy(() => import('./pages/Pastor/BudgetReview'));
 
@@ -298,6 +299,14 @@ function App() {
                                       <Route path="new" element={<TaxTableForm />} />
                                       <Route path="edit/:id" element={<TaxTableForm />} />
                                     </Route>
+
+                                    {/* NEW — Employee management under payroll */}
+                                    <Route path="employees">
+                                      <Route index element={<EmployeeList />} />
+                                      <Route path="new" element={<EmployeeForm />} />
+                                      <Route path=":id" element={<EmployeeDetails />} />
+                                      <Route path="edit/:id" element={<EmployeeForm />} />
+                                    </Route>
                                   </Route>
 
                                   {/* ========== LEAVE MANAGEMENT ROUTES ========== */}
@@ -364,6 +373,7 @@ function App() {
                                     <Route path="budget-approvals" element={<BudgetApprovals />} />
                                     <Route path="budgets/:id" element={<BudgetReview />} />         {/* ← was BudgetDetails */}
                                     <Route path="active-budgets" element={<ActiveBudgets />} />
+                                    <Route path="budgets-rejected" element={<RejectedBudgets />} />
                                     <Route path="member-giving" element={<MemberGivingPastor />} />
                                     <Route path="ministry-reports" element={<MinistryReports />} />
                                   </Route>

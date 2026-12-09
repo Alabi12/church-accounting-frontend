@@ -98,12 +98,21 @@ function EmployeeList() {
         return 'bg-gray-100 text-gray-800';
     }
   };
+  const employees = Array.isArray(data)
+    ? data
+    : Array.isArray(data?.employees)
+      ? data.employees
+      : Array.isArray(data?.data)
+        ? data.data
+        : Array.isArray(data?.data?.employees)
+          ? data.data.employees
+          : [];
+
+  const departments = [...new Set(employees.map(e => e.department).filter(Boolean))];
 
   if (isLoading) return <LoadingSpinner />;
   if (error) return <ErrorAlert message="Failed to load employees" />;
 
-  const employees = data?.data?.employees || [];
-  const departments = [...new Set(employees.map(e => e.department).filter(Boolean))];
 
   return (
     <div className="px-4 sm:px-6 lg:px-8 py-8">
@@ -236,7 +245,7 @@ function EmployeeList() {
                   {employees.map((employee) => (
                     <tr key={employee.id} className="hover:bg-gray-50">
                       <td className="whitespace-nowrap py-4 pl-4 pr-3 text-sm font-medium text-gray-900 sm:pl-6">
-                        {employee.employee_code}
+                        {employee.employee_number || employee.employee_code || '-'}
                       </td>
                       <td className="whitespace-nowrap px-3 py-4 text-sm text-gray-500">
                         <div className="font-medium text-gray-900">{employee.full_name}</div>
@@ -253,16 +262,27 @@ function EmployeeList() {
                           {employee.employment_type?.replace('-', ' ')}
                         </span>
                       </td>
-                      <td className="whitespace-nowrap px-3 py-4 text-sm text-gray-500">
-                        GHS {employee.pay_rate?.toLocaleString()}
-                        <span className="text-xs text-gray-400 ml-1">
-                          /{employee.pay_frequency}
-                        </span>
-                      </td>
+                    <td className="whitespace-nowrap px-3 py-4 text-sm text-gray-500">
+                      GHS {(
+                        employee.pay_rate ??
+                        employee.basic_salary ??
+                        0
+                      ).toLocaleString()}
+                      <span className="text-xs text-gray-400 ml-1">
+                        /{employee.pay_frequency || 'monthly'}
+                      </span>
+                    </td>
                       <td className="whitespace-nowrap px-3 py-4 text-sm">
-                        <span className={`inline-flex rounded-full px-2 text-xs font-semibold leading-5 ${getStatusColor(employee.status)}`}>
-                          {employee.status}
-                        </span>
+                        {(() => {
+                          const status =
+                            employee.status ||
+                            (employee.is_active ? 'active' : 'inactive');
+                          return (
+                            <span className={`inline-flex rounded-full px-2 text-xs font-semibold leading-5 ${getStatusColor(status)}`}>
+                              {status}
+                            </span>
+                          );
+                        })()}
                       </td>
                       <td className="relative whitespace-nowrap py-4 pl-3 pr-4 text-right text-sm font-medium sm:pr-6">
                         <div className="flex justify-end gap-2">
@@ -276,7 +296,10 @@ function EmployeeList() {
                           <button
                             onClick={() => handleDelete(employee.id, employee.full_name)}
                             className="text-red-600 hover:text-red-900"
-                            disabled={employee.status === 'inactive'}
+                            disabled={
+                              employee.status === 'inactive' ||
+                              employee.is_active === false
+                            }
                             title="Deactivate employee"
                           >
                             <TrashIcon className="h-5 w-5" />

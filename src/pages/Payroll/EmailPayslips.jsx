@@ -6,9 +6,8 @@ import {
   ArrowLeftIcon,
   CheckCircleIcon,
   XCircleIcon,
+  ExclamationTriangleIcon,
   ArrowPathIcon,
-  UserGroupIcon,
-  // MailIcon removed - use EnvelopeIcon instead
 } from '@heroicons/react/24/outline';
 import { payrollService } from '../../services/payrollService';
 import toast from 'react-hot-toast';
@@ -22,12 +21,11 @@ const EmailPayslips = () => {
   const [selectedRun, setSelectedRun] = useState('');
   const [emailResult, setEmailResult] = useState(null);
 
-  const formatCurrency = (amount) => {
-  return new Intl.NumberFormat('en-GH', {
-    style: 'currency',
-    currency: 'GHS',
-  }).format(amount || 0);
-};
+  const formatCurrency = (amount) =>
+    new Intl.NumberFormat('en-GH', {
+      style: 'currency',
+      currency: 'GHS',
+    }).format(amount || 0);
 
   useEffect(() => {
     fetchRunsWithPayslips();
@@ -55,10 +53,19 @@ const EmailPayslips = () => {
     if (!window.confirm('Send payslips to all employees? This will email each employee their payslip.')) return;
 
     setSending(true);
+    setEmailResult(null);
     try {
       const response = await payrollService.bulkEmailPayslips(selectedRun);
       setEmailResult(response);
-      toast.success(response.message || 'Emails sent successfully');
+      // Backend returns { message, sent_count, failed_count, failed_emails, total }
+      if (response.failed_count > 0) {
+        toast(
+          `${response.sent_count} sent, ${response.failed_count} failed`,
+          { icon: '⚠️', duration: 5000 }
+        );
+      } else {
+        toast.success(response.message || 'All payslips sent successfully');
+      }
     } catch (error) {
       console.error('Error sending emails:', error);
       toast.error(error.response?.data?.error || 'Failed to send emails');
@@ -72,11 +79,11 @@ const EmailPayslips = () => {
     return new Date(dateString).toLocaleDateString('en-GH', {
       day: 'numeric',
       month: 'short',
-      year: 'numeric'
+      year: 'numeric',
     });
   };
 
-  const selectedRunData = runs.find(r => r.id === parseInt(selectedRun));
+  const selectedRunData = runs.find((r) => r.id === parseInt(selectedRun, 10));
 
   if (loading) return <LoadingSpinner />;
 
@@ -116,16 +123,24 @@ const EmailPayslips = () => {
               </label>
               <select
                 value={selectedRun}
-                onChange={(e) => setSelectedRun(e.target.value)}
+                onChange={(e) => {
+                  setSelectedRun(e.target.value);
+                  setEmailResult(null);
+                }}
                 className="w-full px-3 py-2 border border-gray-200 rounded-lg focus:ring-2 focus:ring-purple-500 focus:border-transparent"
               >
                 <option value="">Select a payroll run...</option>
-                {runs.map(run => (
+                {runs.map((run) => (
                   <option key={run.id} value={run.id}>
-                    {run.run_number} - {formatDate(run.period_start)} to {formatDate(run.period_end)}
+                    {run.run_number} — {formatDate(run.period_start)} to {formatDate(run.period_end)}
                   </option>
                 ))}
               </select>
+              {runs.length === 0 && (
+                <p className="mt-2 text-xs text-gray-500">
+                  No payroll runs found. Create a payroll run first.
+                </p>
+              )}
             </div>
 
             {/* Run Details */}
@@ -136,47 +151,74 @@ const EmailPayslips = () => {
                   <div>
                     <p className="text-xs text-gray-500">Period</p>
                     <p className="text-sm text-gray-900">
-                      {formatDate(selectedRunData.period_start)} - {formatDate(selectedRunData.period_end)}
+                      {formatDate(selectedRunData.period_start)} – {formatDate(selectedRunData.period_end)}
                     </p>
                   </div>
                   <div>
                     <p className="text-xs text-gray-500">Total Employees</p>
-                    <p className="text-sm font-medium text-gray-900">{selectedRunData.employee_count || '-'}</p>
+                    <p className="text-sm font-medium text-gray-900">
+                      {selectedRunData.employee_count || '—'}
+                    </p>
                   </div>
                   <div>
                     <p className="text-xs text-gray-500">Total Gross</p>
-                    <p className="text-sm font-medium text-green-600">{formatCurrency(selectedRunData.total_gross)}</p>
+                    <p className="text-sm font-medium text-green-600">
+                      {formatCurrency(selectedRunData.total_gross)}
+                    </p>
                   </div>
                   <div>
                     <p className="text-xs text-gray-500">Total Net</p>
-                    <p className="text-sm font-medium text-[rgb(31,178,86)]">{formatCurrency(selectedRunData.total_net)}</p>
+                    <p className="text-sm font-medium text-[rgb(31,178,86)]">
+                      {formatCurrency(selectedRunData.total_net)}
+                    </p>
                   </div>
                 </div>
               </div>
             )}
 
-            {/* Email Result */}
+            {/* Email Result — uses sent_count / failed_count / failed_emails from backend */}
             {emailResult && (
-              <div className={`rounded-lg p-4 ${emailResult.failed?.length > 0 ? 'bg-yellow-50 border border-yellow-200' : 'bg-green-50 border border-green-200'}`}>
+              <div
+                className={`rounded-lg p-4 ${
+                  emailResult.failed_count > 0
+                    ? 'bg-yellow-50 border border-yellow-200'
+                    : 'bg-green-50 border border-green-200'
+                }`}
+              >
                 <div className="flex items-start">
-                  {emailResult.failed?.length > 0 ? (
-                    <XCircleIcon className="h-5 w-5 text-yellow-600 mr-2 mt-0.5" />
+                  {emailResult.failed_count > 0 ? (
+                    <ExclamationTriangleIcon className="h-5 w-5 text-yellow-600 mr-2 mt-0.5 flex-shrink-0" />
                   ) : (
-                    <CheckCircleIcon className="h-5 w-5 text-green-600 mr-2 mt-0.5" />
+                    <CheckCircleIcon className="h-5 w-5 text-green-600 mr-2 mt-0.5 flex-shrink-0" />
                   )}
-                  <div>
+                  <div className="flex-1">
                     <p className="text-sm font-medium text-gray-900">
                       {emailResult.message}
                     </p>
-                    {emailResult.sent?.length > 0 && (
+                    {emailResult.sent_count > 0 && (
                       <p className="text-xs text-green-600 mt-1">
-                        ✓ Sent {emailResult.sent.length} emails
+                        ✓ {emailResult.sent_count} sent successfully
                       </p>
                     )}
-                    {emailResult.failed?.length > 0 && (
+                    {emailResult.failed_count > 0 && (
                       <p className="text-xs text-yellow-600 mt-1">
-                        ⚠ Failed to send {emailResult.failed.length} emails
+                        ⚠ {emailResult.failed_count} failed
                       </p>
+                    )}
+                    {emailResult.failed_emails?.length > 0 && (
+                      <details className="mt-2">
+                        <summary className="text-xs text-gray-500 cursor-pointer hover:text-gray-700">
+                          View failure details ({emailResult.failed_emails.length})
+                        </summary>
+                        <ul className="mt-1 text-xs text-gray-600 space-y-1 max-h-40 overflow-y-auto">
+                          {emailResult.failed_emails.map((f, i) => (
+                            <li key={i}>
+                              Employee {f.employee_id ?? '?'}
+                              {f.email ? ` (${f.email})` : ''}: {f.error}
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
                     )}
                   </div>
                 </div>

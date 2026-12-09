@@ -349,7 +349,7 @@ export default function Sidebar() {
     onToggle: () => toggleSection('admin'),
     items: [
       { name: 'Employees', to: '/admin/employees', icon: EmployeeIcon, description: 'Manage church employees', access: ['super_admin', 'admin'] },
-      { name: 'Add Employee', to: '/admin/employees/new', icon: PlusIcon, description: 'Add new employee', access: ['super_admin', 'admin'] },
+      // { name: 'Add Employee', to: '/admin/employees/new', icon: PlusIcon, description: 'Add new employee', access: ['super_admin', 'admin'] },
       { divider: true },
       { name: 'User Management', to: '/admin/users', icon: UserGroupIcon, description: 'Manage system users', access: ['super_admin', 'admin'] },
       { name: 'Church Management', to: '/admin/churches', icon: BuildingLibraryIcon, description: 'Manage church details', access: ['super_admin', 'admin'] },
@@ -401,9 +401,9 @@ export default function Sidebar() {
       { name: 'Budget Approvals', to: '/pastor/budget-approvals', icon: ClipboardDocumentListIcon },
       { name: 'Active Budgets', to: '/pastor/active-budgets', icon: ChartBarIcon },
       { name: 'Financial Summary', to: '/reports/financial', icon: PresentationChartBarIcon },
-      { name: 'Ministry Reports', to: '/pastor/ministry-reports', icon: ChartBarIcon },
-      { name: 'Expense Approvals', to: '/pastor/expense-approvals', icon: ClipboardDocumentListIcon },
-      { name: 'Member Giving', to: '/pastor/member-giving', icon: HeartIcon },
+      // { name: 'Ministry Reports', to: '/pastor/ministry-reports', icon: ChartBarIcon },
+      // { name: 'Expense Approvals', to: '/pastor/expense-approvals', icon: ClipboardDocumentListIcon },
+      // { name: 'Member Giving', to: '/pastor/member-giving', icon: HeartIcon },
     ],
     access: ['super_admin', 'admin', 'pastor']
   };
